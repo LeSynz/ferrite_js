@@ -2,7 +2,7 @@
 
 A TypeScript client and typed models for [ferrite_db](https://github.com/LeSynz/ferrite_db), a MongoDB-style document database server written in Rust. It runs on Node 20+ and on Bun, has no runtime dependencies, and the types of your documents, filters, updates and projections come from the schema you write, with no second interface to keep in step.
 
-It speaks ferrite's JSON-lines protocol over `node:net` and `node:tls`, with SCRAM-SHA-256 and token login, a small connection pool, and pipelining. The package is `0.1.0`, so expect rough edges (see [Limits](#limits)).
+It speaks ferrite's JSON-lines protocol over `node:net` and `node:tls`, with SCRAM-SHA-256 and token login, a small connection pool, and pipelining. The package is `0.2.0`, so expect rough edges (see [Limits](#limits)).
 
 ## Install
 
@@ -501,10 +501,10 @@ It is the same code on both: `node:net`, `node:tls` and `node:crypto` (for SCRAM
 
 ## Limits
 
-This is `0.1.0`. What it does not do yet:
+This is `0.2.0`. What it does not do yet:
 
 - No binary wire. The server speaks one too, but `format=binary` is refused for now. JSON lines only.
-- No populate, virtuals, middleware, plugins or change streams. `$lookup` in `aggregate` is the way to join.
+- No nested populate, plugins or change streams. `$lookup` in `aggregate` is the way to join.
 - `findOneAndUpdate` on a model takes no `arrayFilters` and no projection (the untyped collection takes a projection). Use `updateOne` with `arrayFilters`, or `db.collection()`.
 - An upsert skips the schema's checks on the document that is inserted: required fields are not checked, defaults are not applied, and the filter's values are not transformed. Use `$setOnInsert` to write the required fields on insert (see Upsert):
 
