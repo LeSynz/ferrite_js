@@ -1,0 +1,10 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"paths": {
+			"ferrite-db": ["./src/index.ts"],
+			"ferrite-db/client": ["./src/client/index.ts"]
+		}
+	},
+	"include": ["examples"]
+}

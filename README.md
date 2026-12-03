@@ -1,0 +1,439 @@
+# ferrite-db
+
+A TypeScript client and typed models for [ferrite_db](https://github.com/LeSynz/ferrite_db), a MongoDB-style document database server written in Rust. It runs on Node 20+ and on Bun, has no runtime dependencies, and the types of your documents, filters, updates and projections come from the schema you write, with no second interface to keep in step.
+
+It speaks ferrite's JSON-lines protocol over `node:net` and `node:tls`, with SCRAM-SHA-256 and token login, a small connection pool, and pipelining. The package is `0.1.0`, so expect rough edges (see [Limits](#limits)).
+
+## Install
+
+```sh
+npm i ferrite-db
+# or
+bun add ferrite-db
+```
+
+It ships ESM and CommonJS builds with type declarations. You also need a server. On Ubuntu and Debian this installs `ferrite_db` as a systemd service:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LeSynz/ferrite_db/main/install.sh | sh
+```
+
+It listens on `127.0.0.1:7878`. Until the first user is created, anyone who can reach it can log in, so keep it on loopback or create a user (see [the server README](https://github.com/LeSynz/ferrite_db#users)). For a quick try without installing, `cargo run` in a checkout of the server does the same thing.
+
+## Quick start
+
+```ts
+import { connect, model, t, type Infer } from "ferrite-db";
+
+const User = model("users", {
+	name: t.string().trim(),
+	email: t.string().lowercase().unique(),
+	age: t.int().optional(),
+	score: t.float().default(0),
+	tags: t.array(t.string()),
+	createdAt: t.date().default(() => new Date()),
+});
+type User = Infer<typeof User>;
+
+const client = await connect("ferrite://127.0.0.1:7878/shop");
+
+await User.create({ name: " Ada ", email: "ADA@example.dev", age: 36, tags: ["admin"] });
+
+const adults: User[] = await User.find({ age: { $gt: 18 } }).sort({ name: 1 }).limit(10);
+
+await User.updateOne({ email: "ada@example.dev" }, { $inc: { score: 1.5 }, $push: { tags: "founder" } });
+
+await client.close();
+```
+
+`connect()` opens the connection and, for the first client, makes it the one models use. A model made before `connect()` is fine, but using it before then throws `NotConnectedError` straight away instead of waiting. `examples/quickstart.ts` is this, and runs.
+
+## Connecting
+
+```ts
+import { connect } from "ferrite-db";
+
+const client = await connect("ferrite://alice:s3cret@db.example.com:7878/shop?tls=true&caFile=/etc/ferrite/ca.pem");
+```
+
+The string is `ferrite://[user:password@]host[:port][/database][?options]`. The path is the database that `client.db()` and models use. Percent-encode `@`, `:` and `/` in a password. The host defaults to `127.0.0.1` and the port to `7878`. IPv6 hosts are written `[::1]:7878`.
+
+Every option can be given in the string or as an object, and an object passed as the second argument wins over the string:
+
+```ts
+const client = await connect("ferrite://127.0.0.1/shop", { poolSize: 8, timeout: 5000 });
+// or: connect({ host: "127.0.0.1", database: "shop", poolSize: 8 })
+```
+
+| option | default | meaning |
+|---|---|---|
+| `host`, `port` | `127.0.0.1`, `7878` | where the server is |
+| `database` | none | the default database, the path of the string |
+| `user`, `password` | none | log in with SCRAM-SHA-256. The password never crosses the connection |
+| `token` | none | log in with the server's admin token. Not together with `user` |
+| `tls` | `false` | encrypt the connection |
+| `caFile` | system roots | PEM file of the CA to trust, for a self-signed server certificate |
+| `certFile`, `keyFile` | none | a client certificate. They go together |
+| `tlsInsecure` | `false` | skip checking the server certificate. Only for testing |
+| `poolSize` | `4` | connections in the pool, opened when needed (1 to 256) |
+| `pipeline` | `8` | requests on the wire at once on one connection (1 to 1024) |
+| `connectTimeout` | `10000` | ms to open a connection. 0 is no limit |
+| `timeout` | `0` | ms for one request, from the call to the reply. 0 is no limit. A request that runs out fails alone with `TimeoutError`, and the connection and the requests on it carry on |
+| `idleTimeout` | `30000` | ms before an unused connection is closed (the server drops one after 60 s) |
+| `tagFloats` | `false` | the untyped client returns floats as `Float` instances, see [The untyped client](#the-untyped-client) |
+| `maxLine` | 128 MiB | the longest reply line, in bytes |
+| `format` | `json` | `binary` is refused for now |
+| `setDefault` | `true` | make this client the default for models that have no `db` |
+
+The `tls` options need `tls=true`, and the connection string and object forms take the same names. With a user and password or a token, set `tls=true` on anything that is not loopback: without it the token and the data are sent in plain text. A wrong login fails in `connect()` with an `AuthenticationError`. The server locks an address out for a minute after five wrong logins (error code `limit`).
+
+`connect()` checks the server and the login before it returns. Requests are spread over the pool, up to `pipeline` at a time on each connection. A connection that is lost is replaced on the next request, and the request that was in flight fails with `ConnectionLostError`. It is not retried, since a write may have gone through. If the login is refused on such a reconnect (the password was changed, say), the client does not try again: every request fails with that `AuthenticationError` until you close the client and connect with the new login, so the server's lockout is not set off. A request longer than 16 MiB, the most the server takes, is refused at once with `LimitError` and nothing is sent.
+
+The password or token is kept out of `util.inspect` and `JSON.stringify` of a client, a model and the settings, which print `[redacted]`.
+
+## Schemas
+
+A schema is an object of `t` fields. `model(name, shape)` makes the schema for you, and `_id` (an `ObjectId`) is added.
+
+```ts
+import { t } from "ferrite-db";
+
+t.string()      // .min(n) .max(n) .length(n) .regex(re, message?) .trim() .lowercase() .uppercase()
+t.int()         // .min(n) .max(n). A safe integer, stored as an Int (i64)
+t.float()       // .min(n) .max(n). A finite number, stored as a Float (f64)
+t.bigint()      // .min(n) .max(n). An Int beyond 2^53, as a bigint
+t.boolean()
+t.date()        // .min(date) .max(date)
+t.objectId()
+t.array(t.string())          // .min(n) .max(n) items
+t.object({ city: t.string() })
+t.enum(["admin", "member"])  // strings or numbers
+t.literal("v1")
+t.union([t.string(), t.int()])
+t.any()
+```
+
+Modifiers work on every field and return a new one:
+
+```ts
+t.string().optional()          // the key can be missing: `name?: string`
+t.string().nullable()          // string | null. Independent of optional
+t.int().default(0)             // filled in by create(); the key is optional on input, present on output
+t.date().default(() => new Date())   // a function runs on each create. A plain value is copied for each, so a Date or array is never shared
+t.string().unique()            // an index, see Indexes
+t.string().index()
+t.int().validate((n) => n % 2 === 0, "must be even")
+```
+
+`create()` and `replaceOne()` parse the input first: types are checked, `trim`, `lowercase` and `uppercase` are applied, defaults are filled in, and unknown fields are an error. Every problem is collected, and nothing is sent if there is one:
+
+```ts
+import { ValidationError } from "ferrite-db";
+
+try {
+	await User.create({ name: "Ada", email: "ada@example.dev", age: 1.5, extra: true } as never);
+} catch (error) {
+	if (error instanceof ValidationError) {
+		console.log(error.issues);
+		// [{ path: "age", message: "expected an integer, got number" },
+		//  { path: "tags", message: "required" }, { path: "extra", message: "unknown field" }]
+	}
+}
+```
+
+`$set` values and the other update operators are checked against the field they touch too. Reads are not validated: the server is the source of truth, and documents are only decoded (dates, ObjectIds, bigints and floats).
+
+### Int, float and bigint
+
+JavaScript has one number type, and ferrite has `Int` (64-bit) and `Float` (64-bit). If the client guessed from the value, `1.0` would be written as the integer `1`, and `$inc` and sorting would behave differently once the two are mixed in one field. So the schema decides: `t.int()` writes an Int and rejects `1.5`, `t.float()` writes a Float even for `1`. On read both come back as `number`.
+
+An `Int` can hold values a JS number cannot (above 2^53). `t.int()` rejects unsafe integers, and `t.bigint()` is the field for them: it takes and returns a `bigint`. The client reads the wire without losing precision, so a large `bigint` round trips.
+
+### Types from a schema
+
+```ts
+import { model, t, type Infer, type Input } from "ferrite-db";
+
+const Post = model("posts", { title: t.string(), draft: t.boolean().default(true) });
+type Post = Infer<typeof Post>;       // { _id: ObjectId; title: string; draft: boolean }
+type NewPost = Input<typeof Post>;    // { _id?: ObjectId; title: string; draft?: boolean }
+```
+
+Use `schema({...})` instead of a plain object when you need to chain `.index()` (see Indexes). `model` takes either.
+
+## Queries
+
+```ts
+const page = await User.find({ age: { $gte: 18 }, "address.city": "Leeds" })
+	.sort({ age: -1, name: 1 })
+	.skip(20)
+	.limit(10);
+```
+
+`find()` returns a query that has not been sent. `await` it, or call `toArray()`, to send it. Each call (`sort`, `skip`, `limit`, `select`) gives a new query, so one can be kept and refined in different ways. `first()` gives one document or `null`, and `count()` the number of documents the filter matches, ignoring `skip` and `limit`.
+
+A filter, an update or `arrayFilters` that holds `undefined` is refused with a `BadRequestError` that names the path (`filter.age is undefined`), since it would be left out when sent and `{ age: undefined }` would match everything. Use `null` or leave the key out. Documents you `create` or `replaceOne` still drop their `undefined` fields.
+
+Filters are checked against the schema. Field names, dotted paths through objects and arrays (`"address.city"`, `"items.sku"`), the operators each field type allows, and the type of each value:
+
+```ts
+await User.find({ agee: 1 });                     // compile error: no such field
+await User.find({ name: { $gt: 5 } });            // compile error: a string is compared with a string
+await User.find({ $or: [{ age: { $lt: 18 } }, { tags: { $all: ["admin"] } }] }); // fine
+```
+
+Supported: equality, `$gt`, `$gte`, `$lt`, `$lte`, `$ne`, `$in`, `$nin`, `$exists`, `$not`, `$mod`, `$type`, `$regex`, `$and`, `$or`, `$nor`, and for arrays `$all`, `$size` and `$elemMatch`. `_id` takes an `ObjectId` or its 24-character hex string.
+
+The rest of the read methods:
+
+```ts
+await User.findOne({ email: "ada@example.dev" });  // Doc | null
+await User.findById(id);                           // id is an ObjectId or hex string
+await User.count({ age: { $gt: 18 } });
+await User.exists({ email: "ada@example.dev" });
+await User.distinct("tags");                       // each value once, decoded
+```
+
+### Projections with `select`
+
+`select()` takes fields to keep or fields to leave out, and the result type follows. Pass it as a literal:
+
+```ts
+const names = await User.find({}).select({ name: 1, age: 1 });
+// { _id: ObjectId; name: string; age?: number }[]
+
+const slim = await User.find({}).select({ _id: 0, tags: 0 });
+// the document without _id and tags
+```
+
+You can't mix keeping and leaving out, except that `_id` can be left out of a list of kept fields. `{ tags: { $slice: 3 } }` limits an array. A nested path (`"address.city": 1`) gives a deep partial of the document type.
+
+## Updates
+
+```ts
+await User.updateOne({ email: "ada@example.dev" }, { $set: { name: "Ada L" }, $inc: { score: 1 } });
+await User.updateMany({}, { $addToSet: { tags: "member" } });
+await User.replaceOne({ email: "ada@example.dev" }, { name: "Ada", email: "ada@example.dev", tags: [] }); // keeps _id
+await User.deleteOne({ email: "bob@example.dev" });
+await User.deleteMany({ age: { $lt: 18 } });   // the filter is required: {} deletes everything
+```
+
+The operators are `$set`, `$unset`, `$inc`, `$mul`, `$min`, `$max`, `$rename`, `$push` (with `$each`, `$position`, `$sort`, `$slice`), `$addToSet`, `$pop`, `$pull`, `$pullAll`, `$bit`, `$currentDate` and `$setOnInsert`. Values and paths are checked against the schema: `$inc` on a string, `$push` of the wrong type, or an unknown path is a compile error, and a runtime `ValidationError` if the types were bypassed. At runtime `$unset` of a required path (not `optional()`, no default) and `$rename` to a path the schema doesn't have are a `ValidationError` too. Whole-number floats stay floats on the wire.
+
+`updateOne` and `updateMany` return `{ count, upsertedId? }`. `deleteOne` and `deleteMany` return `{ deleted }`.
+
+### Array filters
+
+`$[]` updates every element of an array and `$[name]` the ones an array filter lets through. Pass the filters as a literal so the names are known:
+
+```ts
+const Order = model("orders", {
+	items: t.array(t.object({ sku: t.string(), qty: t.int(), price: t.float() })),
+});
+
+await Order.updateOne(
+	{ _id: orderId },
+	{ $set: { "items.$[big].qty": 0 }, $inc: { "items.$[big].price": 0.5 } },
+	{ arrayFilters: [{ "big.qty": { $gte: 5 } }] },
+);
+await Order.updateMany({}, { $set: { "items.$[].qty": 1 } });
+```
+
+### Upsert
+
+```ts
+const result = await User.updateOne(
+	{ email: "new@example.dev" },
+	{ $set: { name: "New" }, $setOnInsert: { tags: [] } },
+	{ upsert: true },
+);
+result.upsertedId; // set when a document was inserted
+```
+
+An upsert does not make a document that follows the schema. The values in `$set` are checked and transformed (`trim` and the like), but the server builds the inserted document from the equalities in the filter plus the update, so the filter's values are used as written (not lowercased, for example), defaults are not filled in, and missing required fields are not reported. Give every required field in the filter, `$set` or `$setOnInsert` yourself, and put the ones that only an insert should write in `$setOnInsert`. `create()` is the way to make a document that follows the schema.
+
+### Find and change in one step
+
+```ts
+const before = await User.findOneAndUpdate({ email: "ada@example.dev" }, { $inc: { score: 1 } });
+const after = await User.findOneAndUpdate({ email: "ada@example.dev" }, { $inc: { score: 1 } }, { returnDocument: "after" });
+const gone = await User.findOneAndDelete({ email: "bob@example.dev" }, { sort: { createdAt: 1 } });
+```
+
+The find and the change happen under one lock on the server. They return the document, or `null` if nothing matched. The default is the document `before` the change.
+
+## Indexes
+
+Fields marked `.unique()` or `.index()` declare indexes, and `schema.index()` declares compound ones. The server has no index directions, so the value for each path is `1`, and any other value is a type error and throws at runtime:
+
+```ts
+import { model, schema, t } from "ferrite-db";
+
+const Booking = model(
+	"bookings",
+	schema({
+		room: t.string(),
+		day: t.string(),
+		guest: t.string().index(),
+		email: t.string().unique(),
+	}).index({ room: 1, day: 1 }, { unique: true }),
+);
+
+Booking.indexes();                              // what the schema declares, nothing is sent
+await Booking.syncIndexes({ dryRun: true });    // the plan, nothing is changed
+await Booking.syncIndexes();                    // makes them exist
+```
+
+Nothing builds an index on its own: not `connect()`, not `model()`, not the first write. Building an index on a big collection takes time and holds the server's lock, and that should not happen as a side effect of starting an app. So a unique index only protects you after `syncIndexes()` has run once. Call it from a deploy or setup script, or at startup if you accept the cost.
+
+`syncIndexes()` returns `{ created, dropped, unchanged, extra, conflicts }`, each a list of `{ fields, unique }`:
+
+- `extra` are indexes on the server that the schema does not declare. They are left alone.
+- `conflicts` are declared with another `unique` than the server has. An index cannot change that, so they are left alone too.
+- `syncIndexes({ drop: true })` drops the extra indexes and recreates the conflicting ones.
+- A unique index that is violated by existing data fails to build, with the server's error.
+
+A unique index refuses a duplicate with `DuplicateKeyError`, in `create()`, updates and upserts.
+
+## Aggregate
+
+```ts
+const rows = await Order.aggregate<{ _id: string; total: number }>([
+	{ $match: { status: "paid" } },
+	{ $group: { _id: "$customer", total: { $sum: "$amount" } } },
+	{ $sort: { total: -1 } },
+]);
+```
+
+The server runs `$match`, `$project`, `$addFields`, `$set`, `$unset`, `$sort`, `$skip`, `$limit`, `$count`, `$group`, `$unwind`, `$lookup`, `$replaceRoot`, `$replaceWith` and `$sortByCount`. The first stages are checked against the schema while they still see its documents, and `$match` is encoded like a filter. After `$project` or `$group` the rows are no longer documents of the schema, so the stages are loose and the rows come back as plain objects, typed by the type argument you give (or `Record<string, unknown>`). A float you write inside another expression is a plain number: wrap it as `float(1)` if it has to be a float.
+
+## The untyped client
+
+`ferrite-db/client` has the client alone, with no schemas. `db.collection()` gives a collection that takes and returns loose objects.
+
+```ts
+import { connect, float, ObjectId } from "ferrite-db/client";
+
+const client = await connect("ferrite://127.0.0.1/shop");
+const users = client.db().collection("users");
+
+const { insertedId } = await users.insertOne({ name: "Ada", score: float(0), tags: [] });
+await users.find({ name: "Ada" }).sort({ name: 1 }).limit(5);
+await users.updateOne({ _id: insertedId }, { $inc: { score: float(1) } });
+await users.createIndex(["name"], { unique: true });
+console.log(await users.count(), await client.listDatabases());
+```
+
+It has the same commands as the models: `insertOne`, `insertMany`, `find`, `findOne`, `get`, `count`, `updateOne`, `updateMany`, `replaceOne`, `deleteOne`, `deleteMany`, `findOneAndUpdate`, `findOneAndDelete`, `distinct`, `aggregate`, `createIndex`, `dropIndex`, `listIndexes` and `drop`. On the client: `listDatabases()`, the user commands (`createUser`, `updateUser`, `dropUser`, `users`), and `command()` for any request of the wire format. On a database: `listCollections()`, `drop()` and `compact()`.
+
+The untyped client does not know your fields, so numbers are what you give it: a plain `1` is an Int, and a float has to be written `float(1)` to be a float. With `tagFloats: true` floats also come back as `Float` instances (`.value`), so a value you read and write back keeps its type. `ObjectId`, `Float` and `float` are exported from both entry points. A model's `collection` getter gives the same untyped collection with the document type filled in, for a command the model has no method for.
+
+## Errors
+
+Every error from the package is a `FerriteError` with a string `code`.
+
+| class | `code` | when |
+|---|---|---|
+| `ValidationError` | `validation` | the schema rejected a value. `issues` is `{ path, message }[]` |
+| `DuplicateKeyError` | `duplicate_key`, `duplicate` | a unique index or an `_id` is taken |
+| `UnauthorizedError` | `unauthorized` | not logged in, or the role is too low |
+| `AuthenticationError` | `unauthorized` | the login failed (a subclass of the above) |
+| `BadRequestError` | `bad_request` | the request was malformed |
+| `InvalidError` | `invalid` | well formed but cannot be done |
+| `LimitError` | `limit` | too large, too deep, too many connections, or a locked-out address |
+| `StorageError` | `storage` | the server's disk or log |
+| `NotConnectedError` | `not_connected` | a model was used before `connect()` and has no `db` |
+| `ConfigError` | `config` | a bad connection string or option |
+| `ConnectionError` | `connection` | could not connect |
+| `ConnectionLostError` | `connection_lost` | the connection went while a request was in flight: a write may have happened |
+| `TlsError` | `tls` | the TLS handshake or certificate failed |
+| `TimeoutError` | `timeout` | `timeout` ran out |
+| `ProtocolError` | `protocol` | the server sent something the client could not read |
+
+`ConnectionLostError` and `TlsError` extend `ConnectionError`. A server code the client does not know is a plain `FerriteError` with that `code`.
+
+If the ESM and the CommonJS build of the package are both loaded (one dependency requires it and another imports it), there are two copies of every class. `err.code`, `isFerriteError(err)`, `isObjectId(value)` and `isFloat(value)` work across the copies, and the default client is shared. `instanceof` only works within one copy, so prefer `isFerriteError` or the `code` in code that may meet an error from the other.
+
+```ts
+import { DuplicateKeyError, FerriteError } from "ferrite-db";
+
+try {
+	await User.create({ name: "Ada", email: "ada@example.dev", tags: [] }); // unique, once syncIndexes() has run
+} catch (error) {
+	if (error instanceof DuplicateKeyError) { /* tell the user */ }
+	else if (error instanceof FerriteError) console.error(error.code, error.message);
+	else throw error;
+}
+```
+
+## Working with two databases
+
+A client holds one connection pool and can address any database. `model.bind(db)` gives the same model on another database, and `model(name, shape, { db })` fixes one when it is made:
+
+```ts
+import { connect, model, t } from "ferrite-db";
+
+const client = await connect("ferrite://127.0.0.1"); // no database in the string
+
+const Event = model("events", { kind: t.string() });
+const staging = Event.bind(client.db("staging"));
+const production = Event.bind(client.db("production"));
+
+await staging.create({ kind: "signup" });
+console.log(await production.count());
+```
+
+`Event` itself, unbound, uses the database in the connection string of the default client. If that string has none, or `bind()` is given a client without one, using the model throws `ConfigError` (no database name). Binding is also the way to use models in tests, with no global state. `{ collection: "name" }` in the model options sets a collection name other than the model's. See `examples/two-databases.ts`.
+
+## Node and Bun
+
+It is the same code on both: `node:net`, `node:tls` and `node:crypto` (for SCRAM), which Bun implements. TypeScript sources run directly on Bun (`bun examples/quickstart.ts`) and through `npx tsx` on Node. `test/bun` has a smoke test that runs the models on Bun. Node 20 or newer is required. There is no browser build, since the client needs TCP sockets.
+
+## Compared with Mongoose
+
+- **Plain objects.** Queries return plain objects, not document instances. No `.lean()`, no getters or setters, no `save()`. What comes back looks like what is stored.
+- **Types come from the schema.** `Infer<typeof User>` is the document, and filters, updates, sorts and projections are checked against it. There is no codegen and no separate interface.
+- **Indexes are explicit.** Nothing builds an index until you call `syncIndexes()`, and it can show its plan first. There is no `autoIndex`.
+- **No buffering.** Using a model before there is a connection is an error that says so, not a command that waits.
+- **Int and float are different types** (`t.int()`, `t.float()`, `t.bigint()`), as they are in the database, instead of one `Number`.
+- **Typed errors.** Each server error is a class with a `code`.
+- **Reads are not validated.** The schema checks what you write, and the server is the source of truth for what is stored.
+
+## Limits
+
+This is `0.1.0`. What it does not do yet:
+
+- No binary wire. The server speaks one too, but `format=binary` is refused for now. JSON lines only.
+- No populate, virtuals, middleware, plugins or change streams. `$lookup` in `aggregate` is the way to join.
+- `findOneAndUpdate` on a model takes no `arrayFilters` and no projection (the untyped collection takes a projection). Use `updateOne` with `arrayFilters`, or `db.collection()`.
+- An upsert skips the schema's checks on the document that is inserted: required fields are not checked, defaults are not applied, and the filter's values are not transformed. Use `$setOnInsert` to write the required fields on insert (see Upsert):
+
+  ```ts
+  await User.updateOne(
+  	{ email: "new@example.dev" },
+  	{ $set: { name: "New" }, $setOnInsert: { email: "new@example.dev", tags: [], score: 0 } },
+  	{ upsert: true },
+  );
+  ```
+- `$inc` and `$mul` are checked for the field's type, but `.min()` and `.max()` of the field are not enforced on the result.
+- `Infer` gives `number` for both int and float fields, so a fractional `$inc` on an int field is a runtime `ValidationError` and not a type error.
+- Stages of an aggregate after the first reshaping one are not typed, and a `$[name]` path is only typed for the names in `arrayFilters`.
+- A lost connection fails the requests in flight and is not retried.
+- No browser build.
+
+## Development
+
+```sh
+npm install
+npm run typecheck
+npm test            # tsc --noEmit, then vitest against a real ferrite_db binary
+npm run build       # ESM and CJS with declarations, into dist
+bun test test/bun   # the same code on Bun
+npm run test:dual   # builds, then loads the ESM and CommonJS builds in one process
+```
+
+`npm test` starts a server of its own on a free port for each test file, so it needs a built `ferrite_db` binary: set `FERRITE_BIN` to its path (`target/release/ferrite_db` in a release build of the server repository). Without it the tests look in a fixed path on the author's machine. `npm run typecheck` also checks the files in `examples/`. They import `ferrite-db`, which resolves to `dist` when run, so run `npm run build` first.
+
+## License
+
+MIT

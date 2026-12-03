@@ -1,0 +1,79 @@
+{
+	"name": "ferrite-db",
+	"version": "0.1.0",
+	"description": "A TypeScript client and models for ferrite_db, for Node and Bun",
+	"license": "MIT",
+	"author": "LeSynz",
+	"homepage": "https://github.com/LeSynz/ferrite_js#readme",
+	"bugs": {
+		"url": "https://github.com/LeSynz/ferrite_js/issues"
+	},
+	"keywords": [
+		"ferrite",
+		"ferrite_db",
+		"database",
+		"document-database",
+		"nosql",
+		"client",
+		"orm",
+		"odm",
+		"schema",
+		"typescript",
+		"bun",
+		"mongodb"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/LeSynz/ferrite_js.git"
+	},
+	"type": "module",
+	"main": "./dist/index.cjs",
+	"module": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"import": {
+				"types": "./dist/index.d.ts",
+				"default": "./dist/index.js"
+			},
+			"require": {
+				"types": "./dist/index.d.cts",
+				"default": "./dist/index.cjs"
+			}
+		},
+		"./client": {
+			"import": {
+				"types": "./dist/client/index.d.ts",
+				"default": "./dist/client/index.js"
+			},
+			"require": {
+				"types": "./dist/client/index.d.cts",
+				"default": "./dist/client/index.cjs"
+			}
+		}
+	},
+	"files": [
+		"dist",
+		"README.md",
+		"LICENSE"
+	],
+	"engines": {
+		"node": ">=20"
+	},
+	"scripts": {
+		"build": "node --require ./scripts/typescript6.cjs ./node_modules/tsup/dist/cli-default.js",
+		"typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.examples.json",
+		"test": "tsc --noEmit && vitest run",
+		"test:bun": "bun test test/bun",
+		"test:dual": "npm run build && node scripts/dual-package.mjs",
+		"prepublishOnly": "npm run typecheck && npm test && npm run test:dual"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.11",
+		"@typescript/typescript6": "^6.0.2",
+		"tsup": "^9.0.0",
+		"typescript": "^7.0.2",
+		"vitest": "^5.1.2"
+	},
+	"sideEffects": false
+}
