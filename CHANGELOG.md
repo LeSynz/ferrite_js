@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - `.hidden()` on a top-level field (`passwordHash: t.string().hidden()`) leaves it out of every read of the model (`find`, `findOne`, `findById`, `findOneAnd*`, the result of `create`, populated documents) and out of the read type. The request carries `{ field: 0 }`, so the server does not send it. `select()` or the `projection` of `findOneAndUpdate` gives it back when it keeps the field. Writes, filters, sorts and hooks still see it, `Infer` of a `schema()` and `Input` keep it, and computed functions never get it. `Field` has a sixth type parameter (`Hid`, default `boolean`, so a `Field<unknown, unknown, boolean, boolean, unknown>` constraint still takes a hidden field) and `AnyField` takes any. `aggregate`, `distinct`, `model.collection` and the untyped client are not filtered.
 - `ModelQuery` and the client `Query` are full promise-likes: they have `catch`, `finally`, `exec()` and a `Symbol.toStringTag`, and are assignable to `Promise<T[]>`. Each one still sends the find once.

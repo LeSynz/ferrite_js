@@ -1,6 +1,6 @@
 {
 	"name": "ferrite-db",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"description": "A TypeScript client and models for ferrite_db, for Node and Bun",
 	"license": "MIT",
 	"author": "LeSynz",
