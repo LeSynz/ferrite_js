@@ -69,15 +69,15 @@ describe("create", () => {
 			expectTypeOf(await User.create({ name: "a", email: "b", tags: [] })).toEqualTypeOf<User>();
 			expectTypeOf(await User.create([{ name: "a", email: "b", tags: [] }])).toEqualTypeOf<User[]>();
 			expectTypeOf(await User.insertMany([])).toEqualTypeOf<{ insertedIds: ObjectId[] }>();
-			// @ts-expect-error email is required
+			// @ts-expect-error
 			await User.create({ name: "a", tags: [] });
-			// @ts-expect-error a typo in a field
+			// @ts-expect-error
 			await User.create({ name: "a", email: "b", tags: [], agee: 3 });
-			// @ts-expect-error a wrong value type
+			// @ts-expect-error
 			await User.create({ name: "a", email: "b", tags: [], age: "3" });
-			// @ts-expect-error one of many is wrong
+			// @ts-expect-error
 			await User.create([{ name: "a", email: "b", tags: [] }, { name: 1, email: "b", tags: [] }]);
-			// @ts-expect-error a default can't be of another type
+			// @ts-expect-error
 			await User.create({ name: "a", email: "b", tags: [], score: "x" });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -104,23 +104,23 @@ describe("find", () => {
 			await User.find({ _id: "0123456789abcdef01234567" });
 			await User.find({ _id: { $in: ["0123456789abcdef01234567", id] }, $or: [{ _id: { $ne: id } }] });
 
-			// @ts-expect-error a typo in a field
+			// @ts-expect-error
 			User.find({ agee: 1 });
-			// @ts-expect-error a wrong value type
+			// @ts-expect-error
 			User.find({ age: "18" });
-			// @ts-expect-error an operator that doesn't fit the field
+			// @ts-expect-error
 			User.find({ name: { $gt: 3 } });
-			// @ts-expect-error a number is not an _id
+			// @ts-expect-error
 			User.find({ _id: 5 });
-			// @ts-expect-error a path that doesn't exist
+			// @ts-expect-error
 			User.find({ "address.town": "X" });
-			// @ts-expect-error sort by a field that doesn't exist
+			// @ts-expect-error
 			query.sort({ nope: 1 });
-			// @ts-expect-error a direction is 1 or -1
+			// @ts-expect-error
 			query.sort({ name: 2 });
-			// @ts-expect-error findById takes an id
+			// @ts-expect-error
 			await User.findById(5);
-			// @ts-expect-error no regex operator on a number
+			// @ts-expect-error
 			User.find({ age: { $regex: "x" } });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -138,11 +138,11 @@ describe("find", () => {
 			expectTypeOf(omitted[0]!).not.toHaveProperty("tags");
 			expectTypeOf(await User.find().sort({ name: 1 }).select({ email: 1 }).limit(1)).toEqualTypeOf<Pick<User, "_id" | "email">[]>();
 
-			// @ts-expect-error the field was not selected
+			// @ts-expect-error
 			void picked[0]!.email;
-			// @ts-expect-error a typo in the projection
+			// @ts-expect-error
 			User.find().select({ nmae: 1 });
-			// @ts-expect-error leaving fields in and out at once
+			// @ts-expect-error
 			User.find().select({ name: 1, age: 0 });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -163,27 +163,27 @@ describe("updates", () => {
 			expectTypeOf(await User.replaceOne({ email: "a" }, { name: "a", email: "b", tags: [] }, { upsert: true })).toEqualTypeOf<UpdateResult>();
 			expectTypeOf(await User.drop()).toEqualTypeOf<boolean>();
 
-			// @ts-expect-error $inc on a string
+			// @ts-expect-error
 			await User.updateOne({}, { $inc: { name: 1 } });
-			// @ts-expect-error a typo in a field
+			// @ts-expect-error
 			await User.updateOne({}, { $set: { agee: 1 } });
-			// @ts-expect-error a wrong value type
+			// @ts-expect-error
 			await User.updateOne({}, { $set: { age: "old" } });
-			// @ts-expect-error pushing the wrong type of element
+			// @ts-expect-error
 			await User.updateOne({}, { $push: { tags: 4 } });
-			// @ts-expect-error a field that is required can't be unset
+			// @ts-expect-error
 			await User.updateOne({}, { $unset: { name: true } });
-			// @ts-expect-error _id can't be changed
+			// @ts-expect-error
 			await User.updateOne({}, { $set: { _id: id } });
-			// @ts-expect-error an unknown operator
+			// @ts-expect-error
 			await User.updateOne({}, { $incr: { age: 1 } });
-			// @ts-expect-error a replacement is a whole document
+			// @ts-expect-error
 			await User.replaceOne({}, { name: "a" });
-			// @ts-expect-error the filter is required, since {} deletes everything
+			// @ts-expect-error
 			await User.deleteMany();
-			// @ts-expect-error the filter is checked
+			// @ts-expect-error
 			await User.deleteMany({ agee: 1 });
-			// @ts-expect-error $[name] has no array filter to name it
+			// @ts-expect-error
 			await User.updateOne({}, { $set: { "tags.$[t]": "x" } });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -201,13 +201,13 @@ describe("updates", () => {
 			await Order.updateMany({}, { $set: { "items.$[].qty": 1, "items.$.qty": 2 } });
 			await Order.updateMany({}, { $set: { "items.$[big].qty": 0 } }, { upsert: false, arrayFilters: [{ "big.qty": { $gt: 5 } }] });
 
-			// @ts-expect-error `bigg` is not one of the names of the array filters
+			// @ts-expect-error
 			await Order.updateOne({}, { $set: { "items.$[bigg].qty": 0 } }, { arrayFilters: [{ "big.qty": { $gt: 5 } }] });
-			// @ts-expect-error the type of the value is checked through the name
+			// @ts-expect-error
 			await Order.updateOne({}, { $set: { "items.$[big].qty": "x" } }, { arrayFilters: [{ "big.qty": 1 }] });
-			// @ts-expect-error a typo in the field under the name
+			// @ts-expect-error
 			await Order.updateOne({}, { $set: { "items.$[big].qtyy": 1 } }, { arrayFilters: [{ "big.qty": 1 }] });
-			// @ts-expect-error `x` is not named by the filters
+			// @ts-expect-error
 			await Order.updateOne({}, { $inc: { "items.$[x].qty": 1 } }, { arrayFilters: [{ "y.qty": 1 }] });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -229,13 +229,13 @@ describe("distinct and aggregate", () => {
 			expectTypeOf(await User.distinct("createdAt", { age: { $gt: 1 } })).toEqualTypeOf<Date[]>();
 			expectTypeOf(await Order.distinct("items.sku")).toEqualTypeOf<string[]>();
 			expectTypeOf(await Order.distinct("big")).toEqualTypeOf<bigint[]>();
-			// @ts-expect-error a path that doesn't exist
+			// @ts-expect-error
 			await User.distinct("nope");
 
 			const rows = await Order.aggregate([{ $match: { status: "open" } }, { $group: { _id: "$status", n: { $sum: 1 } } }]);
 			expectTypeOf(rows).toEqualTypeOf<Record<string, unknown>[]>();
 			expectTypeOf(await Order.aggregate<{ _id: string; n: number }>([{ $group: { _id: "$status", n: { $sum: 1 } } }])).toEqualTypeOf<{ _id: string; n: number }[]>();
-			// @ts-expect-error the first $match is checked against the documents
+			// @ts-expect-error
 			await Order.aggregate([{ $match: { statu: "open" } }]);
 		};
 		expectTypeOf(check).toBeFunction();
@@ -248,19 +248,19 @@ describe("indexes", () => {
 			const s = schema({ kind: t.string(), at: t.date(), place: t.object({ city: t.string() }), tags: t.array(t.string()) });
 			const indexed = s.index({ kind: 1, at: 1 }).index({ "place.city": 1, kind: 1 }, { unique: true });
 			expectTypeOf(indexed).toEqualTypeOf<typeof s>();
-			// @ts-expect-error a path the schema doesn't have
+			// @ts-expect-error
 			s.index({ kind: 1, nope: 1 });
-			// @ts-expect-error the server has no directions, 1 is the only value
+			// @ts-expect-error
 			s.index({ kind: -1 });
-			// @ts-expect-error nor any other
+			// @ts-expect-error
 			s.index({ kind: 3 });
-			// @ts-expect-error unique is a boolean
+			// @ts-expect-error
 			s.index({ kind: 1 }, { unique: "yes" });
 			const Event = model("events", indexed);
 			expectTypeOf(Event.indexes()).toEqualTypeOf<{ fields: string[]; unique: boolean }[]>();
 			expectTypeOf(await Event.syncIndexes({ dryRun: true })).toEqualTypeOf<IndexPlan>();
 			await Event.syncIndexes({ drop: true });
-			// @ts-expect-error an option that doesn't exist
+			// @ts-expect-error
 			await Event.syncIndexes({ dry: true });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -276,7 +276,7 @@ describe("model", () => {
 			expectTypeOf(User.bind(client)).toEqualTypeOf<typeof User>();
 			expectTypeOf(User.bind(client.db("other"))).toEqualTypeOf<typeof User>();
 			expectTypeOf(User.collection.name).toEqualTypeOf<string>();
-			// @ts-expect-error _id is added by the schema
+			// @ts-expect-error
 			model("b", { _id: t.string() });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -293,9 +293,9 @@ describe("timestamps", () => {
 			await Stamped.create({ name: "a", createdAt: new Date() });
 			await Stamped.find({ createdAt: { $gt: new Date() } }).sort({ updatedAt: -1 });
 			await Stamped.updateOne({ name: "a" }, { $set: { updatedAt: new Date() }, $currentDate: { updatedAt: true } });
-			// @ts-expect-error a date, not a string
+			// @ts-expect-error
 			await Stamped.create({ name: "a", createdAt: "now" });
-			// @ts-expect-error not a field
+			// @ts-expect-error
 			await Stamped.find({ created: 1 });
 
 			const fromSchema = model("stamped_schema", schema({ n: t.int() }), { timestamps: true });
@@ -310,9 +310,9 @@ describe("timestamps", () => {
 			const Named = model("named", { name: t.string() }, { timestamps: { createdAt: "created", updatedAt: false } });
 			expectTypeOf<Infer<typeof Named>>().toEqualTypeOf<{ _id: ObjectId; name: string; created: Date }>();
 			await Named.updateOne({}, { $set: { created: new Date() } });
-			// @ts-expect-error turned off
+			// @ts-expect-error
 			await Named.find({ updatedAt: { $gt: new Date() } });
-			// @ts-expect-error renamed
+			// @ts-expect-error
 			await Named.find({ createdAt: { $gt: new Date() } });
 
 			const Half = model("half", { name: t.string() }, { timestamps: { updatedAt: "modified" } });
@@ -322,7 +322,7 @@ describe("timestamps", () => {
 			expectTypeOf<Infer<typeof Off>>().toEqualTypeOf<{ _id: ObjectId; name: string }>();
 			const Db = model("db", { name: t.string() }, { collection: "other" });
 			expectTypeOf<Infer<typeof Db>>().toEqualTypeOf<{ _id: ObjectId; name: string }>();
-			// @ts-expect-error the names are strings or false
+			// @ts-expect-error
 			model("bad", { name: t.string() }, { timestamps: { createdAt: 3 } });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -365,11 +365,11 @@ describe("hooks", () => {
 				},
 			);
 			expectTypeOf<Infer<typeof Hooked>>().toEqualTypeOf<{ _id: ObjectId; name: string; n: number; createdAt: Date; updatedAt: Date }>();
-			// @ts-expect-error a number is not a name
+			// @ts-expect-error
 			model("bad_hooks", { name: t.string() }, { hooks: { beforeCreate: (doc) => ({ ...doc, name: 1 }) } });
-			// @ts-expect-error not a hook
+			// @ts-expect-error
 			model("bad_hook_name", { name: t.string() }, { hooks: { beforeSave: (doc: unknown) => doc } });
-			// @ts-expect-error not a field
+			// @ts-expect-error
 			model("bad_hook_filter", { name: t.string() }, { hooks: { beforeDelete: (filter) => void filter.nope } });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -414,21 +414,20 @@ describe("computed", () => {
 			expectTypeOf(await Person.findOneAndDelete({})).toEqualTypeOf<Read | null>();
 			expectTypeOf(Person.bind(client.db("x"))).toEqualTypeOf<typeof Person>();
 
-			// select gives stored fields only
 			expectTypeOf(await Person.find().select({ first: 1 })).toEqualTypeOf<{ _id: ObjectId; first: string }[]>();
 
 			// not stored: not in the filter, the sort, the projection, the update or the input
-			// @ts-expect-error not a field
+			// @ts-expect-error
 			await Person.find({ fullName: "a b" });
-			// @ts-expect-error not a field
+			// @ts-expect-error
 			await Person.find().sort({ fullName: 1 });
-			// @ts-expect-error not a field
+			// @ts-expect-error
 			await Person.find().select({ fullName: 1 });
-			// @ts-expect-error not a field
+			// @ts-expect-error
 			await Person.updateOne({}, { $set: { fullName: "a" } });
-			// @ts-expect-error not a field
+			// @ts-expect-error
 			await Person.create({ first: "a", last: "b", fullName: "a b" });
-			// @ts-expect-error not a field
+			// @ts-expect-error
 			await Person.count({ initials: [] });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -440,9 +439,9 @@ describe("computed", () => {
 			expectTypeOf<Infer<typeof Plain>>().toEqualTypeOf<{ _id: ObjectId; name: string }>();
 			const None = model("none_computed", { name: t.string() });
 			expectTypeOf(await None.find()).toEqualTypeOf<{ _id: ObjectId; name: string }[]>();
-			// @ts-expect-error the functions take the document
+			// @ts-expect-error
 			model("bad_computed", { name: t.string() }, { computed: { x: (u: { nope: 1 }) => u.nope } });
-			// @ts-expect-error not a function
+			// @ts-expect-error
 			model("bad_computed", { name: t.string() }, { computed: { x: 1 } });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -508,25 +507,23 @@ describe("populate", () => {
 			expectTypeOf((await Post.find().populate("author").first())!.author).toEqualTypeOf<Person | null>();
 			expectTypeOf((await Post.findOne())!.author).toEqualTypeOf<ObjectId>();
 
-			// select keeps the populated types, in either order
 			const [picked] = await Post.find().populate("author").select({ author: 1, title: 1 });
 			expectTypeOf(picked!).toEqualTypeOf<{ _id: ObjectId; title: string; author: Person | null }>();
 			const [first] = await Post.find().select({ author: 1 }).populate("author");
 			expectTypeOf(first!).toEqualTypeOf<{ _id: ObjectId; author: Person | null }>();
 			expectTypeOf(Post.find().populate("author")).toExtend<ModelQuery<unknown, unknown, unknown, "author">>();
 
-			// not a reference
-			// @ts-expect-error title is not a reference
+			// @ts-expect-error
 			Post.find().populate("title");
-			// @ts-expect-error plain is not a reference
+			// @ts-expect-error
 			Post.find().populate("plain");
-			// @ts-expect-error no such path
+			// @ts-expect-error
 			Post.find().populate("nope");
-			// @ts-expect-error not a reference
+			// @ts-expect-error
 			await Post.findOne({}, { populate: ["title"] });
-			// @ts-expect-error not a reference
+			// @ts-expect-error
 			await Post.findById("x", { populate: ["plain"] });
-			// @ts-expect-error a reference needs a model
+			// @ts-expect-error
 			t.objectId().ref({ name: "x" });
 		};
 		expectTypeOf(check).toBeFunction();
@@ -536,7 +533,7 @@ describe("populate", () => {
 		const check = async () => {
 			const Plain = model("plain_t", { name: t.string() });
 			expectTypeOf(await Plain.find()).toEqualTypeOf<{ _id: ObjectId; name: string }[]>();
-			// @ts-expect-error nothing to populate
+			// @ts-expect-error
 			Plain.find().populate("name");
 		};
 		expectTypeOf(check).toBeFunction();

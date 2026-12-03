@@ -29,12 +29,10 @@ export class Schema<S extends Shape> {
 		this.root = new ObjectField({ _id: new ObjectIdField().optional(), ...shape });
 	}
 
-	// The same schema with more fields, and the same compound indexes
 	extend<E extends Shape>(fields: E): Schema<S & E> {
 		return new Schema({ ...this.shape, ...fields }, this.compound);
 	}
 
-	// Checks the input, trims and lowercases, fills in defaults. Throws a ValidationError with every issue.
 	parse(input: unknown, options: ParseOptions = {}): Draft<S> {
 		const issues: Issue[] = [];
 		const result = this.root._parse(input, "", issues, options.strict ?? true);
@@ -42,8 +40,7 @@ export class Schema<S extends Shape> {
 		return result as Draft<S>;
 	}
 
-	// For the paths of an update ($set): each value is checked against the field at its path.
-	// Nothing is required and no defaults are filled in.
+	// $set paths: nothing is required and no defaults are filled in
 	parsePartial(update: Record<string, unknown>, options: ParseOptions = {}): Record<string, unknown> {
 		const strict = options.strict ?? true;
 		const issues: Issue[] = [];
@@ -61,7 +58,7 @@ export class Schema<S extends Shape> {
 		return out;
 	}
 
-	// The value as the client sends it: floats become Float so a whole one stays a float
+	// whole floats need Float or they go out as ints
 	encode(value: Draft<S>): Record<string, unknown> {
 		return this.root._encode(value) as Record<string, unknown>;
 	}
@@ -74,12 +71,11 @@ export class Schema<S extends Shape> {
 		return out;
 	}
 
-	// What the client returns, as the types say. Not validated, fields the schema doesn't know are kept.
+	// not validated, and unknown fields are kept
 	decode(wire: unknown): Doc<S> {
 		return this.root._decode(wire) as Doc<S>;
 	}
 
-	// The field at a dotted path (address.city, items.0.name, items.$[].name), or undefined
 	field(path: string): AnyField | undefined {
 		let current: AnyField | undefined = this.root;
 		for (const part of path.split(".")) {
@@ -89,8 +85,7 @@ export class Schema<S extends Shape> {
 		return current;
 	}
 
-	// An index over several paths. The value is always 1: the server has no index directions. Gives a
-	// new schema, so declarations chain.
+	// the server has no index directions, so every value must be 1
 	index(fields: { [P in Paths<Doc<S>>]?: 1 }, options: IndexOptions = {}): Schema<S> {
 		const paths = Object.keys(fields);
 		if (paths.length === 0) throw new TypeError("an index needs at least one path");
@@ -104,7 +99,6 @@ export class Schema<S extends Shape> {
 		return new Schema(this.shape, [...this.compound, spec]);
 	}
 
-	// The indexes of the fields, then the ones declared with index(). The same paths are listed once.
 	indexes(): IndexSpec[] {
 		const found = new Map<string, boolean>();
 		this.root._indexes("", found);

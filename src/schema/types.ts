@@ -6,7 +6,7 @@ export type Shape = { readonly [key: string]: AnyField };
 
 export type Flatten<T> = { [K in keyof T]: T[K] } & {};
 
-// A key is optional when read if it can be absent and has no default to fill it
+// absent on read: optional, with no default to fill it
 type OptionalOut<S extends Shape> = {
 	[K in keyof S]: S[K]["~opt"] extends true ? (S[K]["~def"] extends true ? never : K) : never;
 }[keyof S];
@@ -27,18 +27,16 @@ export type ObjectIn<S extends Shape> = Flatten<
 	}
 >;
 
-// What comes back from the server
 export type Doc<S extends Shape> = Flatten<{ _id: ObjectId } & ObjectOut<S>>;
-// What create accepts
 export type DocInput<S extends Shape> = Flatten<{ _id?: ObjectId } & ObjectIn<S>>;
-// What parse gives: validated, defaults applied, and no _id yet unless one was passed
+// parse output: validated, defaults applied, _id only if one was passed
 export type Draft<S extends Shape> = Flatten<{ _id?: ObjectId } & ObjectOut<S>>;
 
 export type Infer<S extends { readonly "~out": unknown }> = S["~out"];
 export type Input<S extends { readonly "~in": unknown }> = S["~in"];
 export type FieldType<B extends AnyField> = B["~out"];
 
-// Values with no fields of their own, so no paths go below them
+// no paths go below these
 export type Leaf = Date | ObjectId | Float | bigint | string | number | boolean | null | undefined;
 type Position = `${number}`;
 
@@ -54,14 +52,12 @@ type ObjectPaths<T, D extends unknown[]> = {
 	[K in keyof T & string]: K | `${K}.${SubPaths<T[K], [...D, 0]>}`;
 }[keyof T & string];
 
-// Dotted paths into a document type. Through an array of objects the field name
-// follows directly (items.name) or after a position (items.0.name), as in Mongo.
+// through an array the name follows directly or after a position, like Mongo
 export type Paths<T> = ObjectPaths<T, []>;
 
 type Through<V> = V extends readonly (infer E)[] ? E | V : V | V[];
 
-// The type at a path. A field name taken through an array can match the value
-// in an element or the array of them, so those paths give both.
+// through an array a name can match the element or the array, so both
 export type PathValue<T, P extends string> = T extends Leaf
 	? never
 	: T extends readonly (infer E)[]

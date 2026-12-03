@@ -235,7 +235,7 @@ export class ObjectIdField extends Field<ObjectId> {
 	readonly kind = "objectId";
 	private target: RefTarget | undefined = undefined;
 
-	// The id of a document of that model, for populate(). Call it before optional(), nullable() and default().
+	// ref() first: optional(), nullable() and default() return a plain Field
 	ref<D>(target: RefTarget<D>): Field<ObjectId, ObjectId, false, false, D> {
 		if (typeof target?.find !== "function") throw new TypeError("ref() needs a model, is it defined before this schema?");
 		return this.with({ target }) as unknown as Field<ObjectId, ObjectId, false, false, D>;
@@ -326,7 +326,7 @@ export class ArrayField<El extends Field<unknown, unknown, false, boolean>> exte
 	}
 
 	override _child(segment: string): AnyField | undefined {
-		// A position, or the positional operators of an update ($, $[], $[name])
+		// a position, or $, $[] and $[name] in updates
 		if (/^(?:\d+|\$(?:\[[a-z][A-Za-z0-9]*\]|\[\])?)$/.test(segment)) return this.element;
 		return this.element._child(segment);
 	}
@@ -403,8 +403,7 @@ export class ObjectField<S extends Shape> extends Field<ObjectOut<S>, ObjectIn<S
 		return out;
 	}
 
-	// Keys the schema doesn't know are kept: parse has already rejected or stripped them in a document
-	// that is written, and in a filter dropping one would match more than it says
+	// unknown keys stay: a filter that dropped one would match more than it says
 	protected override _write(value: unknown): unknown {
 		if (!isPlainObject(value)) return value;
 		const out: Record<string, unknown> = { ...value };
@@ -414,7 +413,6 @@ export class ObjectField<S extends Shape> extends Field<ObjectOut<S>, ObjectIn<S
 		return out;
 	}
 
-	// Reads are not validated, so fields the schema doesn't know are kept
 	protected override _read(wire: unknown): unknown {
 		if (!isPlainObject(wire)) return wire;
 		const out: Record<string, unknown> = { ...wire };
@@ -464,8 +462,7 @@ export class UnionField<M extends readonly AnyField[]> extends Field<M[number]["
 		return member === undefined ? value : member._encode(value);
 	}
 
-	// A number from the server could belong to an int member or a bigint one, so each
-	// member decodes it and the first whose result it accepts wins
+	// an int or a bigint member can both take a number, so the first that accepts wins
 	protected override _read(wire: unknown): unknown {
 		for (const member of this.members) {
 			const candidate = member._decode(wire);

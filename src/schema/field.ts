@@ -1,7 +1,7 @@
 import { ValidationError, type Issue } from "./errors.js";
 
 export interface ParseOptions {
-	// false strips fields the schema does not know, instead of reporting them
+	// false strips unknown fields instead of reporting them
 	strict?: boolean;
 }
 
@@ -25,7 +25,7 @@ interface Rule {
 	message: string;
 }
 
-// The result of a parse: absent only if the field is optional and has no default
+// absent only for an optional field with no default
 type Parsed<Out, Opt extends boolean, Def extends boolean> = Opt extends true
 	? Def extends true
 		? Out
@@ -36,8 +36,7 @@ export function join(path: string, key: string | number): string {
 	return path === "" ? String(key) : `${path}.${key}`;
 }
 
-// structuredClone would turn an ObjectId inside a default into a plain object, so the copy is by hand:
-// plain objects, arrays and dates are copied, and anything else is immutable or not valid anyway
+// structuredClone would turn an ObjectId in a default into a plain object, so copy by hand
 function copy(value: unknown): unknown {
 	if (value instanceof Date) return new Date(value.getTime());
 	if (Array.isArray(value)) return value.map(copy);
@@ -61,7 +60,7 @@ export function expected(what: string, value: unknown): string {
 	return `expected ${what}, got ${describe(value)}`;
 }
 
-// What ref() takes: a model. D is what it reads, which populate() puts in place of the id.
+// D is what populate() puts in place of the id
 export interface RefTarget<D = unknown> {
 	readonly name: string;
 	readonly "~out": D;
@@ -79,7 +78,7 @@ export abstract class Field<
 	declare readonly "~in": In;
 	declare readonly "~opt": Opt;
 	declare readonly "~def": Def;
-	// the document a reference points at, unknown for a field that is not one
+	// the doc a ref points at, unknown for non-ref fields
 	declare readonly "~ref": Ref;
 
 	abstract readonly kind: FieldKind;
@@ -99,8 +98,7 @@ export abstract class Field<
 		return this.with({ isNullable: true }) as unknown as Field<Out | null, In | null, Opt, Def, Ref>;
 	}
 
-	// A function is called for each parse. Any other value is copied for each parse, so a default is
-	// never shared between documents.
+	// a plain value is copied per parse, so docs never share it
 	default(value: In | (() => In)): Field<Out, In, Opt, true, Ref> {
 		const make = typeof value === "function" ? (value as () => unknown) : () => copy(value);
 		return this.with({ fallback: make }) as unknown as Field<Out, In, Opt, true, Ref>;
@@ -134,7 +132,6 @@ export abstract class Field<
 		return this._decode(wire) as Out;
 	}
 
-	// Everything below is used by the schema and the other fields, not by callers.
 
 	_parse(value: unknown, path: string, issues: Issue[], strict: boolean): unknown {
 		if (value === undefined) {
@@ -168,17 +165,15 @@ export abstract class Field<
 		found.set(path, (found.get(path) ?? false) || this.isUnique);
 	}
 
-	// the model this field's ids point at, for populate()
 	_ref(): RefTarget | undefined {
 		return undefined;
 	}
 
-	// The field one path segment down, or undefined
 	_child(_segment: string): Field<unknown, unknown, boolean, boolean> | undefined {
 		return undefined;
 	}
 
-	// a document can't be without it: it is not optional and has no default to put there
+	// a doc can't be written without it: not optional, no default
 	_required(): boolean {
 		return !this.isOptional && this.fallback === undefined;
 	}

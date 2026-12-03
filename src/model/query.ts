@@ -13,27 +13,22 @@ export interface QueryState {
 	populate?: string[];
 }
 
-// The reference fields of a shape, each with the document it points at
 export type Refs<S extends Shape> = { [K in keyof S as unknown extends S[K]["~ref"] ? never : K]: S[K]["~ref"] };
 
-// An id becomes the document, or null if there is none. In an array each id does, so the places stay.
+// a missing doc is null, and array elements keep their place
 type Swap<V, D> = V extends readonly unknown[] ? (D | null)[] : V extends ObjectId ? D | null : V;
 
-// R with the references at the paths K swapped for their documents. F is what Refs gives.
 export type Populated<R, K extends string, F> = [K] extends [never]
 	? R
 	: { [P in keyof R]: P extends K ? (P extends keyof F ? Swap<R[P], F[P]> : R[P]) : R[P] };
 
-// What a query needs from its model: the two requests, with the results decoded
 export interface QuerySource {
 	find(state: QueryState): Promise<unknown[]>;
 	count(filter: Record<string, unknown>): Promise<number>;
 }
 
-// A find that has not been sent. Awaiting it, or toArray(), sends it, and each one sends it again.
-// Each call gives a new query, so one can be kept and refined in more than one way. D is the
-// document and R what comes back, which select() changes. F is the references of the document,
-// and K the paths that populate() was called for.
+// each await sends the find again, so a query can be kept and reused
+// D is the doc, R what select() gives back, F the refs, K the populated paths
 export class ModelQuery<D, R = D, F = {}, K extends string = never> implements PromiseLike<R[]> {
 	constructor(
 		private readonly source: QuerySource,
@@ -52,13 +47,12 @@ export class ModelQuery<D, R = D, F = {}, K extends string = never> implements P
 		return this.with({ limit: count });
 	}
 
-	// Pass the projection as a literal, so the type of the result follows it
+	// const, so the literal keys of the projection reach the result type
 	select<const P extends Projection<D>>(projection: P): ModelQuery<D, Populated<Projected<D, P>, K, F>, F, K> {
 		return this.with({ projection: projection as unknown as ClientProjection }) as unknown as ModelQuery<D, Populated<Projected<D, P>, K, F>, F, K>;
 	}
 
-	// Replaces the ids at these reference paths by the documents, see the README. A path that the select()
-	// left out is not looked up.
+	// a path that select() left out is not looked up
 	populate<P extends keyof F & string>(...paths: P[]): ModelQuery<D, Populated<R, P, F>, F, K | P> {
 		const populate = [...(this.state.populate ?? []), ...paths];
 		return this.with({ populate }) as unknown as ModelQuery<D, Populated<R, P, F>, F, K | P>;
@@ -73,7 +67,7 @@ export class ModelQuery<D, R = D, F = {}, K extends string = never> implements P
 		return doc ?? null;
 	}
 
-	// how many documents the filter matches, whatever the sort, skip and limit are
+	// sort, skip and limit are ignored
 	count(): Promise<number> {
 		return this.source.count(this.state.filter);
 	}

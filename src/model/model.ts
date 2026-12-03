@@ -14,50 +14,35 @@ import type { Sort } from "./sort.js";
 import { encodeUpdate, validateUpdate, type ArrayFilter, type ArrayFilters, type UpdateOps } from "./update.js";
 
 export interface ModelOptions {
-	// a database, or a client for the database of its connection string. Without it the default client is used
+	// without it the default client is used
 	db?: Database | Client;
-	// the name of the collection, when it is not the name of the model
 	collection?: string;
-	// createdAt and updatedAt, from the clock of this process. true for the default names.
+	// stamped from this process's clock; true means the default names
 	timestamps?: boolean | TimestampOptions;
-	// functions that run around the writes made through the model, see Hooks
 	hooks?: Hooks<any>;
-	// fields worked out from the stored document on every read, see Computed
 	computed?: Computed<any>;
 }
 
-/**
- * Plain functions of the stored document (with the timestamps), sync only. Their results are added to
- * what the model reads, never stored, and left out of a result with select(), where the document is
- * not whole. Only the schema's fields are valid in filters, sorts, projections and updates.
- */
+// not stored, added on read. select() leaves them out since the doc is partial
 export type Computed<D> = { [name: string]: (doc: D) => unknown };
 
-// What the model reads: the stored document, and the extra fields X that are worked out from it
 type Read<S extends Shape, X> = Flatten<Doc<S> & X>;
 
 type Maybe<T> = T | Promise<T>;
 
-/**
- * Run for calls made through the model, never for `model.collection`. A `before` hook that throws
- * cancels the operation and nothing is sent. An `after` hook that throws rejects the call, but the
- * write is already done.
- */
+// not run for model.collection. A throwing before hook stops the call; a throwing after hook can't undo the write
 export interface Hooks<S extends Shape> {
-	// before the schema parses the document, so it can hash a password. insertMany runs it for each document.
+	// runs before the schema parses, so it can hash a password. insertMany calls it per doc
 	beforeCreate?: (doc: DocInput<S>) => Maybe<DocInput<S>>;
-	// create, insertMany: for each document, with the _id
 	afterCreate?: (doc: Doc<S>) => Maybe<void>;
-	// updateOne, updateMany, findOneAndUpdate. Runs before the timestamps are added to what it returns.
+	// runs before the timestamps are added to the update
 	beforeUpdate?: (filter: Filter<Doc<S>>, update: UpdateOps<Doc<S>>) => Maybe<UpdateOps<Doc<S>>>;
-	// for findOneAndUpdate the count is 1 if a document was returned, and 0 if not
+	// findOneAndUpdate: count is 1 if a doc came back, else 0
 	afterUpdate?: (result: UpdateResult, filter: Filter<Doc<S>>, update: UpdateOps<Doc<S>>) => Maybe<void>;
-	// replaceOne
 	beforeReplace?: (filter: Filter<Doc<S>>, doc: DocInput<S>) => Maybe<DocInput<S>>;
 	afterReplace?: (result: UpdateResult, filter: Filter<Doc<S>>, doc: DocInput<S>) => Maybe<void>;
-	// deleteOne, deleteMany, findOneAndDelete
 	beforeDelete?: (filter: Filter<Doc<S>>) => Maybe<void>;
-	// for findOneAndDelete it is 1 if a document was returned, and 0 if not
+	// findOneAndDelete: count is 1 if a doc came back, else 0
 	afterDelete?: (result: DeleteResult, filter: Filter<Doc<S>>) => Maybe<void>;
 }
 
@@ -77,10 +62,9 @@ type StampName<T, K extends keyof TimestampOptions> = T extends true
 			: K
 		: never;
 
-// the fields the timestamps option adds to the shape
 type Stamps<T> = { [N in StampName<T, "createdAt"> | StampName<T, "updatedAt">]: Field<Date, Date, false, true> };
 
-// The options as model() takes them: timestamps and computed come apart from the rest, since the types of the others depend on them
+// hooks and computed are typed against the timestamp fields, so those are split out
 type Options<S extends Shape, T, C> = Omit<ModelOptions, "timestamps" | "hooks" | "computed"> & {
 	timestamps?: T;
 	hooks?: Hooks<S & Stamps<T>>;
@@ -98,7 +82,6 @@ export interface IndexInfo {
 }
 
 export interface SyncOptions {
-	// only return the plan
 	dryRun?: boolean;
 	// also drop the indexes the schema doesn't declare, and those that differ in `unique`
 	drop?: boolean;
@@ -114,7 +97,7 @@ export interface IndexPlan {
 	conflicts: IndexInfo[];
 }
 
-// $[name] of the array filters: `e` for { "e.qty": { $gt: 1 } }. Keys that are not literal give any name.
+// $[name] of array filters: `e` for { "e.qty": ... }. Non-literal keys allow any name.
 type NameOf<K> = K extends "$and" | "$or" | "$nor" ? never : K extends `${infer N}.${string}` ? N : K;
 type FilterNames<A> = A extends unknown
 	? { [K in keyof A & string]: K extends "$and" | "$or" | "$nor" ? (A[K] extends readonly (infer B)[] ? FilterNames<B> : never) : NameOf<K> }[keyof A & string]
@@ -137,7 +120,7 @@ export class Model<S extends Shape, X extends object = {}> {
 
 	private readonly stamps: { createdAt?: string; updatedAt?: string };
 
-	// The timestamp fields are in the schema already, model() puts them there
+	// the timestamp fields are already in the schema, see model()
 	constructor(
 		readonly name: string,
 		readonly schema: Schema<S>,
@@ -146,17 +129,16 @@ export class Model<S extends Shape, X extends object = {}> {
 		this.stamps = stampNames(options.timestamps);
 	}
 
-	// the client's collection, with the documents typed, for what the model has no method for
+	// typed escape hatch for what the model has no method for
 	get collection(): Collection<Doc<S>> {
 		return this.database().collection<Doc<S>>(this.options.collection ?? this.name);
 	}
 
-	// the same, with the documents loose: what goes in is checked here, and what comes out is decoded here
+	// untyped: the model checks input and decodes output itself
 	private get raw(): Collection {
 		return this.database().collection(this.options.collection ?? this.name);
 	}
 
-	// the same model on another database
 	bind(db: Database | Client): Model<S, X> {
 		return new Model(this.name, this.schema, { ...this.options, db });
 	}
@@ -193,7 +175,6 @@ export class Model<S extends Shape, X extends object = {}> {
 		return new ModelQuery({ find: (state) => this.run(state), count: (f) => this.raw.count(f) }, { filter: this.filter(filter) });
 	}
 
-	// `populate` is the same as the populate() of a query
 	async findOne<K extends keyof Refs<S> & string = never>(
 		filter: Filter<Doc<S>> = {},
 		options: { populate?: readonly K[] } = {},
@@ -224,12 +205,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		return found.length > 0;
 	}
 
-	/**
-	 * With `upsert` the document that is inserted is not validated as a whole: the server builds it from
-	 * the equalities of the filter and the update, so required fields are not checked, defaults are not
-	 * filled in, and the filter's values are used as written. Put every required field in `$setOnInsert`
-	 * (or the filter) yourself, or use create() to make a document that follows the schema.
-	 */
+	// upsert skips validation and defaults; put required fields in $setOnInsert or use create()
 	async updateOne<const F extends ArrayFilters = readonly []>(
 		filter: Filter<Doc<S>>,
 		update: UpdateOps<Doc<S>, ArrayFilterNames<F>>,
@@ -242,7 +218,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		return result;
 	}
 
-	/** The same applies to `upsert` as for updateOne: the inserted document is not validated as a whole. */
+	// same upsert caveat as updateOne
 	async updateMany<const F extends ArrayFilters = readonly []>(
 		filter: Filter<Doc<S>>,
 		update: UpdateOps<Doc<S>, ArrayFilterNames<F>>,
@@ -255,8 +231,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		return result;
 	}
 
-	// The whole document is validated, and keeps its _id. With timestamps it gets a new updatedAt, and a
-	// createdAt that is not in `doc` becomes now, so pass back the one that was read.
+	// validates the whole doc; a missing createdAt becomes now, so pass back the one you read
 	async replaceOne(filter: Filter<Doc<S>>, doc: DocInput<S>, options: { upsert?: boolean; sort?: Sort<Doc<S>> } = {}): Promise<UpdateResult> {
 		const hooks = this.hooks;
 		const wireFilter = this.filter(filter);
@@ -287,11 +262,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		return result;
 	}
 
-	/**
-	 * `before` is the document that is returned unless returnDocument says otherwise. The same applies to
-	 * `upsert` as for updateOne: the inserted document is not validated as a whole. The afterUpdate hook
-	 * gets a count of 1 if a document was returned, and 0 if not.
-	 */
+	// upsert caveat as in updateOne
 	async findOneAndUpdate(
 		filter: Filter<Doc<S>>,
 		update: UpdateOps<Doc<S>, never>,
@@ -304,7 +275,6 @@ export class Model<S extends Shape, X extends object = {}> {
 		return doc === null ? null : this.read(this.schema.decode(doc));
 	}
 
-	// the afterDelete hook gets a count of 1 if a document was returned, and 0 if not
 	async findOneAndDelete(filter: Filter<Doc<S>>, options: { sort?: Sort<Doc<S>> } = {}): Promise<Read<S, X> | null> {
 		const hooks = this.hooks;
 		const wire = this.filter(filter);
@@ -321,7 +291,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		return values.map((value) => (one === undefined ? value : one._decode(value))) as Element<PathValue<Doc<S>, P>>[];
 	}
 
-	// The rows are plain values, since after $group or $project they are not documents of the schema
+	// rows are plain values: $group and $project output is not schema docs
 	async aggregate<R extends object = Record<string, unknown>>(pipeline: Pipeline<Doc<S>>): Promise<R[]> {
 		const rows = await this.raw.aggregate<R>(encodePipeline(this.schema, pipeline));
 		return rows.map((row) => plain(row) as R);
@@ -337,7 +307,6 @@ export class Model<S extends Shape, X extends object = {}> {
 		return this.schema.indexes().map((spec) => ({ fields: Object.keys(spec.fields), unique: spec.unique }));
 	}
 
-	// Makes the indexes of the schema exist. Nothing is dropped unless `drop` is set.
 	async syncIndexes(options: SyncOptions = {}): Promise<IndexPlan> {
 		const collection = this.raw;
 		const existing = await collection.listIndexes();
@@ -392,7 +361,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		return encodeUpdate(this.schema, validateUpdate(this.schema, this.stampUpdate(update as Record<string, unknown>, upsert)));
 	}
 
-	// The timestamps of a new document, unless the caller gave them. A replacement always gets a new updatedAt.
+	// a replacement always gets a new updatedAt
 	private stamp(input: unknown, now: Date, replacing = false): unknown {
 		const { createdAt, updatedAt } = this.stamps;
 		if (!isPlain(input) || (createdAt === undefined && updatedAt === undefined)) return input;
@@ -402,8 +371,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		return doc;
 	}
 
-	// updatedAt through $set, and createdAt through $setOnInsert for an upsert. Nothing is added to an
-	// empty update, and a path the caller writes is theirs, since the server refuses two updates of one path.
+	// a path the caller already writes is left alone: the server rejects two updates of one path
 	private stampUpdate(update: Record<string, unknown>, upsert: boolean): Record<string, unknown> {
 		const { createdAt, updatedAt } = this.stamps;
 		const ops = Object.values(update);
@@ -416,14 +384,13 @@ export class Model<S extends Shape, X extends object = {}> {
 		return out;
 	}
 
-	// the stored document and what is worked out from it
 	private read(doc: Doc<S>): Read<S, X> {
 		const computed = this.options.computed;
 		if (computed === undefined) return doc as Read<S, X>;
 		return { ...doc, ...Object.fromEntries(Object.entries(computed).map(([key, compute]) => [key, compute(doc)])) } as Read<S, X>;
 	}
 
-	// A document that was read can be passed back to create() or replaceOne()
+	// a read doc can go back into create() or replaceOne(), so computed keys are dropped
 	private withoutComputed(input: unknown): unknown {
 		const computed = this.options.computed;
 		if (computed === undefined || !isPlain(input)) return input;
@@ -450,7 +417,6 @@ export class Model<S extends Shape, X extends object = {}> {
 		if (hook) await Promise.all(docs.map((doc) => hook(doc)));
 	}
 
-	// every issue of every document, with the position of the document in front of the path
 	private parseAll(inputs: readonly unknown[], now: Date) {
 		const issues: Issue[] = [];
 		const drafts = inputs.flatMap((input, i) => {
@@ -476,7 +442,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		return out;
 	}
 
-	// the models that the reference fields at these paths point at. Checked before anything is sent.
+	// checked up front, so a bad path throws before any query
 	private targets(paths: readonly string[]): [string, RefTarget][] {
 		return [...new Set(paths)].map((path) => {
 			const target = Object.hasOwn(this.schema.shape, path) ? this.schema.shape[path]!._ref() : undefined;
@@ -485,8 +451,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		});
 	}
 
-	// One find on the referenced model for each path, then the join is done here in memory. Computed fields
-	// of the parent were worked out before, from the ids. A document that is gone gives null.
+	// one find per path, joined in memory. Computed fields ran first, so they saw the ids
 	private async populate(docs: object[], targets: [string, RefTarget][]): Promise<void> {
 		const rows = docs as Record<string, unknown>[];
 		await Promise.all(
