@@ -62,6 +62,18 @@ describe("on bun", () => {
 		await tagged.close();
 	});
 
+	test("the binary wire gives the same documents as JSON", async () => {
+		const binary = await connect(server.uri(`/shop?format=binary&${token}`), { setDefault: false });
+		const things = binary.db().collection("things");
+		const { insertedId } = await things.insertOne({ n: 50, f: new Float(1), big: 9007199254740993n, at: new Date(1700000000000), list: [1, 2.5, null] });
+		const viaBinary = await things.get(insertedId);
+		const viaJson = await client.db().collection("things").get(insertedId);
+		expect(viaBinary).toStrictEqual(viaJson);
+		expect(viaBinary).toMatchObject({ n: 50, big: 9007199254740993n, at: new Date(1700000000000), list: [1, 2.5, null] });
+		await expect(things.deleteMany({ n: undefined })).rejects.toBeInstanceOf(BadRequestError);
+		await binary.close();
+	});
+
 	test("an undefined in a filter is refused and deletes nothing", async () => {
 		const things = client.db().collection("things");
 		const before = await things.count();

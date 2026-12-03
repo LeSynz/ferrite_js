@@ -157,6 +157,15 @@ describe("updates", () => {
 			await User.updateOne({}, { $push: { tags: { $each: ["a", "b"], $slice: 5 } }, $currentDate: { createdAt: true } });
 			await User.updateOne({ _id: "0123456789abcdef01234567" }, { $min: { age: 1 }, $max: { score: 2 } });
 			expectTypeOf(await User.findOneAndUpdate({ email: "a" }, { $inc: { score: 1 } }, { returnDocument: "after", sort: { name: 1 } })).toEqualTypeOf<User | null>();
+			expectTypeOf(await User.findOneAndUpdate({ email: "a" }, { $set: { name: "b" } }, { projection: { name: 1, age: 1 } })).toEqualTypeOf<Pick<User, "_id" | "name" | "age"> | null>();
+			expectTypeOf(await User.findOneAndUpdate({}, { $set: { name: "b" } }, { projection: { tags: 0 }, returnDocument: "after" })).toEqualTypeOf<Omit<User, "tags"> | null>();
+			await Order.findOneAndUpdate({}, { $set: { "items.$[x].qty": 1 } }, { arrayFilters: [{ "x.sku": "a" }], projection: { status: 1 } });
+			// @ts-expect-error
+			await Order.findOneAndUpdate({}, { $set: { "items.$[x].qty": "a" } }, { arrayFilters: [{ "x.sku": "a" }] });
+			// @ts-expect-error
+			await User.findOneAndUpdate({}, { $set: { name: "b" } }, { projection: { nmae: 1 } });
+			// @ts-expect-error
+			await User.findOneAndUpdate({}, { $set: { name: "b" } }, { projection: { name: 1, age: 0 } });
 			expectTypeOf(await User.findOneAndDelete({ email: "a" })).toEqualTypeOf<User | null>();
 			expectTypeOf(await User.deleteOne({ email: "a" })).toEqualTypeOf<{ deleted: number }>();
 			expectTypeOf(await User.deleteMany({ age: { $lt: 3 } })).toEqualTypeOf<{ deleted: number }>();
@@ -411,6 +420,7 @@ describe("computed", () => {
 			expectTypeOf(await Person.findOne()).toEqualTypeOf<Read | null>();
 			expectTypeOf(await Person.findById("x")).toEqualTypeOf<Read | null>();
 			expectTypeOf(await Person.findOneAndUpdate({}, { $set: { first: "a" } })).toEqualTypeOf<Read | null>();
+			expectTypeOf(await Person.findOneAndUpdate({}, { $set: { first: "a" } }, { projection: { first: 1 } })).toEqualTypeOf<{ _id: ObjectId; first: string } | null>();
 			expectTypeOf(await Person.findOneAndDelete({})).toEqualTypeOf<Read | null>();
 			expectTypeOf(Person.bind(client.db("x"))).toEqualTypeOf<typeof Person>();
 

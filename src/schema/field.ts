@@ -173,6 +173,16 @@ export abstract class Field<
 		return undefined;
 	}
 
+	// min and max of a number, for $inc
+	_bounds(): { min: number | bigint | undefined; max: number | bigint | undefined } {
+		return { min: undefined, max: undefined };
+	}
+
+	// the key can be missing from a doc: marked optional
+	_optional(): boolean {
+		return this.isOptional;
+	}
+
 	// a doc can't be written without it: not optional, no default
 	_required(): boolean {
 		return !this.isOptional && this.fallback === undefined;

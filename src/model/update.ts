@@ -1,9 +1,10 @@
 import { rejectUndefined } from "../client/codec.js";
-import { ValidationError, type AnyField, type Issue } from "../schema/index.js";
+import { ValidationError, type AnyField, type Issue, type Shape } from "../schema/index.js";
 import {
 	elementOf,
 	encodeCondition,
 	encodeWith,
+	isOperators,
 	isPlain,
 	type ElemCondition,
 	type Element,
@@ -262,5 +263,81 @@ function parseAdded(schema: FieldLookup, op: string, targets: Record<string, unk
 			out[path] = element._parse(value, path, issues, true);
 		}
 	}
+	return out;
+}
+
+// The paths the server makes a document from on an upsert: the equalities of the filter, at the top,
+// in $and and in a $or of one (query/upsert.rs)
+function seeded(filter: Record<string, unknown>, out: string[] = []): string[] {
+	for (const [key, condition] of Object.entries(filter)) {
+		if (key === "$and" || key === "$or") {
+			const subs = Array.isArray(condition) ? condition : [];
+			if (key === "$and" || subs.length === 1) {
+				for (const sub of subs) if (isPlain(sub)) seeded(sub, out);
+			}
+		} else if (!key.startsWith("$") && (!isOperators(condition) || Object.hasOwn(condition, "$eq"))) {
+			out.push(key);
+		}
+	}
+	return out;
+}
+
+const MAKES = ["$set", "$setOnInsert", "$inc", "$mul", "$min", "$max", "$push", "$addToSet", "$currentDate", "$bit"];
+
+// Makes the document an upsert inserts follow the schema: the default of each top level field that
+// nothing writes goes in $setOnInsert, and a required field that nothing makes is an error. An update
+// with $rename is left alone, since where its fields end up is not known here.
+export function completeUpsert(shape: Shape, filter: Record<string, unknown>, update: Record<string, unknown>): Record<string, unknown> {
+	if (Object.hasOwn(update, "$rename")) return update;
+	const pinned = seeded(filter);
+	const written = Object.values(update).flatMap((targets) => (isPlain(targets) ? Object.keys(targets) : []));
+	const made = [...pinned, ...Object.entries(update).flatMap(([op, targets]) => (MAKES.includes(op) && isPlain(targets) ? Object.keys(targets) : []))];
+	const under = (paths: string[], key: string) => paths.some((path) => path === key || path.startsWith(`${key}.`));
+	const issues: Issue[] = [];
+	const defaults: Record<string, unknown> = {};
+	for (const [key, field] of Object.entries(shape)) {
+		if (field._required() && !under(made, key)) issues.push({ path: key, message: "required" });
+		if (under([...pinned, ...written], key)) continue;
+		const value = field._parse(undefined, key, [], true);
+		if (value !== undefined) defaults[key] = value;
+	}
+	if (issues.length > 0) throw new ValidationError(issues);
+	if (Object.keys(defaults).length === 0) return update;
+	return { ...update, $setOnInsert: { ...defaults, ...(update.$setOnInsert as object) } };
+}
+
+function mayBeMissing(schema: FieldLookup, path: string): boolean {
+	const parts = path.split(".");
+	return parts.some((_, i) => schema.field(parts.slice(0, i + 1).join("."))?._optional());
+}
+
+// $inc only moves a value by its amount, and the stored one is known to the server alone. So an
+// $inc that walks toward a min or max of the field goes in the filter as "far enough from the
+// bound": stock >= 1 for -1 with min(0). A document that fails it just doesn't match. An upsert
+// can't do that, since a non-match inserts a document, so it throws.
+export function keepBounds(schema: FieldLookup, filter: Record<string, unknown>, update: Record<string, unknown>, upsert = false): Record<string, unknown> {
+	if (!isPlain(update.$inc)) return filter;
+	const issues: Issue[] = [];
+	let out = filter;
+	for (const [path, amount] of Object.entries(update.$inc)) {
+		const field = schema.field(path);
+		if (field === undefined || (typeof amount !== "number" && typeof amount !== "bigint")) continue;
+		const { min, max } = field._bounds();
+		const limit = amount < 0 ? min : amount > 0 ? max : undefined;
+		if (limit === undefined || typeof limit !== typeof amount) continue;
+		if (upsert || path.includes("$")) {
+			issues.push({ path, message: `$inc towards the ${amount < 0 ? "min" : "max"} of the field can't be kept ${upsert ? "on an upsert" : "through a positional path"}` });
+			continue;
+		}
+		const condition = { [path]: { [amount < 0 ? "$gte" : "$lte"]: field._encode((limit as number) - (amount as number)) } };
+		// a missing field starts from the amount, so it passes when the amount itself is in range
+		const fits = (min === undefined || amount >= min) && (max === undefined || amount <= max);
+		if (fits && mayBeMissing(schema, path)) {
+			out = { $and: [out, { $or: [{ [path]: { $exists: false } }, condition] }] };
+		} else {
+			out = Object.hasOwn(out, path) ? { $and: [out, condition] } : { ...out, ...condition };
+		}
+	}
+	if (issues.length > 0) throw new ValidationError(issues);
 	return out;
 }

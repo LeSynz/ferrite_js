@@ -226,6 +226,17 @@ describe("hooks", () => {
 		expect(after).toHaveBeenCalledTimes(5);
 	});
 
+	it("findOneAndUpdate runs the hooks with a projection and array filters", async () => {
+		const after = vi.fn();
+		const Lists = model("fau_hooks", { name: t.string(), xs: t.array(t.int()) }, {
+			hooks: { beforeUpdate: (f, u) => ({ ...u, $set: { name: "hooked" } }), afterUpdate: after },
+		});
+		await Lists.create({ name: "a", xs: [1, 5] });
+		const got = await Lists.findOneAndUpdate({ name: "a" }, { $inc: { "xs.$[big]": 1 } } as never, { arrayFilters: [{ big: { $gte: 5 } }], projection: { name: 1, xs: 1, _id: 0 }, returnDocument: "after" });
+		expect(got).toEqual({ name: "hooked", xs: [1, 6] });
+		expect(after).toHaveBeenCalledExactlyOnceWith({ count: 1 }, { name: "a" }, { $inc: { "xs.$[big]": 1 }, $set: { name: "hooked" } });
+	});
+
 	it("replaceOne runs beforeReplace and afterReplace, with the timestamps after the hook", async () => {
 		const after = vi.fn();
 		const Swap = model("replace", shape, {

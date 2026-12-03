@@ -2,7 +2,7 @@
 
 A TypeScript client and typed models for [ferrite_db](https://github.com/LeSynz/ferrite_db), a MongoDB-style document database server written in Rust. It runs on Node 20+ and on Bun, has no runtime dependencies, and the types of your documents, filters, updates and projections come from the schema you write, with no second interface to keep in step.
 
-It speaks ferrite's JSON-lines protocol over `node:net` and `node:tls`, with SCRAM-SHA-256 and token login, a small connection pool, and pipelining. The package is `0.2.0`, so expect rough edges (see [Limits](#limits)).
+It speaks ferrite's JSON-lines protocol over `node:net` and `node:tls`, with SCRAM-SHA-256 and token login, a small connection pool, and pipelining. The package is `0.3.0`, so expect rough edges (see [Limits](#limits)).
 
 ## Install
 
@@ -81,8 +81,8 @@ const client = await connect("ferrite://127.0.0.1/shop", { poolSize: 8, timeout:
 | `timeout` | `0` | ms for one request, from the call to the reply. 0 is no limit. A request that runs out fails alone with `TimeoutError`, and the connection and the requests on it carry on |
 | `idleTimeout` | `30000` | ms before an unused connection is closed (the server drops one after 60 s) |
 | `tagFloats` | `false` | the untyped client returns floats as `Float` instances, see [The untyped client](#the-untyped-client) |
-| `maxLine` | 128 MiB | the longest reply line, in bytes |
-| `format` | `json` | `binary` is refused for now |
+| `maxLine` | 128 MiB | the longest reply (a line, or a message on the binary wire), in bytes |
+| `format` | `json` | `json` for JSON lines, `binary` for the [binary wire](#binary-wire) |
 | `setDefault` | `true` | make this client the default for models that have no `db` |
 
 The `tls` options need `tls=true`, and the connection string and object forms take the same names. With a user and password or a token, set `tls=true` on anything that is not loopback: without it the token and the data are sent in plain text. A wrong login fails in `connect()` with an `AuthenticationError`. The server locks an address out for a minute after five wrong logins (error code `limit`).
@@ -90,6 +90,12 @@ The `tls` options need `tls=true`, and the connection string and object forms ta
 `connect()` checks the server and the login before it returns. Requests are spread over the pool, up to `pipeline` at a time on each connection. A connection that is lost is replaced on the next request, and the request that was in flight fails with `ConnectionLostError`. It is not retried, since a write may have gone through. If the login is refused on such a reconnect (the password was changed, say), the client does not try again: every request fails with that `AuthenticationError` until you close the client and connect with the new login, so the server's lockout is not set off. A request longer than 16 MiB, the most the server takes, is refused at once with `LimitError` and nothing is sent.
 
 The password or token is kept out of `util.inspect` and `JSON.stringify` of a client, a model and the settings, which print `[redacted]`.
+
+### Binary wire
+
+`ferrite://host/shop?format=binary` (or `{ format: "binary" }`) makes the connection speak the server's binary format instead of JSON lines. Nothing else changes: the same calls give the same values (`ObjectId`, `Date`, `Float`, bigint), and pooling, pipelining, TLS, login and errors work as before. JSON stays the default.
+
+It helps with big batches and big replies, where there is no text to build or parse: on a local server an `insertMany` of 50,000 documents took about 30% less time and a `find` of 250,000 about 25% less. Small requests are about the same. Use JSON when you want to read the traffic with `nc` or a proxy. A reply longer than `maxLine`, or one that is not a valid message, fails the request with a `ProtocolError` and drops the connection.
 
 ## Schemas
 
@@ -220,6 +226,10 @@ await User.deleteMany({ age: { $lt: 18 } });   // the filter is required: {} del
 
 The operators are `$set`, `$unset`, `$inc`, `$mul`, `$min`, `$max`, `$rename`, `$push` (with `$each`, `$position`, `$sort`, `$slice`), `$addToSet`, `$pop`, `$pull`, `$pullAll`, `$bit`, `$currentDate` and `$setOnInsert`. Values and paths are checked against the schema: `$inc` on a string, `$push` of the wrong type, or an unknown path is a compile error, and a runtime `ValidationError` if the types were bypassed. At runtime `$unset` of a required path (not `optional()`, no default) and `$rename` to a path the schema doesn't have are a `ValidationError` too. Whole-number floats stay floats on the wire.
 
+`$inc` keeps the `.min()` and `.max()` of the field (int, float and bigint). The server can't know the bounds and the client can't know the stored value, so a bound goes into the filter: `$inc: { stock: -1 }` on `t.int().min(0)` is sent with `stock >= 1` added, and `$inc: { stock: 3 }` with `.max(10)` with `stock <= 7`. A document that would leave the range does not match, so the call matches nothing (`{ count: 0 }`, or `null` from `findOneAndUpdate`) and does not throw. It is added to `updateOne`, `updateMany` and `findOneAndUpdate`, only for an `$inc` that moves toward a bound, and after the `beforeUpdate` hook (hooks see your filter without it). If the filter already has the field, the two are joined with `$and`. A document that lacks an optional field starts from the amount, so it matches when the amount itself is in range. Only `$inc` is looked at: `$set`, `$mul` and the others are not checked against `.min()` and `.max()`.
+
+An upsert can't work this way, since a filter that does not match inserts a document. So an `$inc` toward a bound with `upsert: true` throws a `ValidationError` before anything is sent, as does one through `$`, `$[]` or `$[name]` (a filter can't say that). An `$inc` away from the bounds is fine in an upsert.
+
 `updateOne` and `updateMany` return `{ count, upsertedId? }`. `deleteOne` and `deleteMany` return `{ deleted }`.
 
 ### Array filters
@@ -250,7 +260,11 @@ const result = await User.updateOne(
 result.upsertedId; // set when a document was inserted
 ```
 
-An upsert does not make a document that follows the schema. The values in `$set` are checked and transformed (`trim` and the like), but the server builds the inserted document from the equalities in the filter plus the update, so the filter's values are used as written (not lowercased, for example), defaults are not filled in, and missing required fields are not reported. Give every required field in the filter, `$set` or `$setOnInsert` yourself, and put the ones that only an insert should write in `$setOnInsert`. `create()` is the way to make a document that follows the schema.
+An upsert that inserts makes a document that follows the schema, as `create()` does. The defaults of the top level fields that nothing writes go in `$setOnInsert` (so a document that matches is not touched), and a field is left out when the update writes it in any operator or the filter pins it by equality (`{ score: 3 }`, `$eq`, inside `$and`). `createdAt` of `timestamps` goes in `$setOnInsert` the same way. This holds for `updateOne`, `updateMany` and `findOneAndUpdate`, and `replaceOne` validates the whole document as before.
+
+Whether an upsert inserts is only known to the server, so the check on required fields runs on every upsert, before anything is sent: each required top level field must come from an equality in the filter, `$set`, `$setOnInsert`, `$inc`, `$push` or another operator that creates it, or a `ValidationError` lists the ones that can't. An update with `$rename` is not checked and gets no defaults, since where its fields end up is not known here. Hooks run first, so the check sees the update a `beforeUpdate` hook returned.
+
+The filter's values are still used as written (not trimmed or lowercased), and nested required fields and the defaults of nested fields are not checked or filled in.
 
 ### Find and change in one step
 
@@ -261,6 +275,16 @@ const gone = await User.findOneAndDelete({ email: "bob@example.dev" }, { sort: {
 ```
 
 The find and the change happen under one lock on the server. They return the document, or `null` if nothing matched. The default is the document `before` the change.
+
+`findOneAndUpdate` also takes `arrayFilters` (as in `updateOne`) and a `projection` (as in `select()`, typed the same way, so pass it as a literal). A projected result is a partial document, typed like a `select()` result, and has no computed fields:
+
+```ts
+const row = await Order.findOneAndUpdate(
+	{ _id: orderId },
+	{ $inc: { "items.$[big].qty": 1 } },
+	{ arrayFilters: [{ "big.qty": { $gte: 5 } }], projection: { status: 1 }, returnDocument: "after" },
+); // { _id, status } or null
+```
 
 ## Timestamps
 
@@ -278,7 +302,7 @@ model("posts", shape, { timestamps: { createdAt: "created", updatedAt: false } }
 
 Things to know:
 
-- An update that changes nothing (`{}` or `{ $set: {} }`) does not set `updatedAt`, and with `upsert` it does not set `createdAt` either.
+- An update that changes nothing (`{}` or `{ $set: {} }`) does not set `updatedAt`. With `upsert` the document that is inserted still gets both, from the schema defaults.
 - A path you write yourself (in `$set`, `$currentDate` and so on) is left alone, since the server refuses two updates of one path.
 - `replaceOne` always sets a new `updatedAt`. It replaces the whole document, so give it the `createdAt` you read (a document from `findOne` has it), or it becomes the time of the replace.
 - Only calls through the model stamp. `Post.collection` and `db.collection()` write what you give them.
@@ -327,7 +351,7 @@ Plain functions of the stored document, sync only, in the options of `model()`. 
 
 - They are not fields. They are not in the types of filters, sorts, projections or updates, and they are not in `Input`. This is checked by the types only: a filter on one at runtime matches nothing, and a `$set` of one is refused like any unknown field.
 - A document you read can be passed back. A computed key in what you give `create`, `insertMany` or `replaceOne` is dropped before it is validated, so it is never sent.
-- `select()` results do not have them, since a projected document is not whole. The functions are not called for it.
+- `select()` results and `findOneAndUpdate` results with a `projection` do not have them, since a projected document is not whole. The functions are not called for it.
 - Hooks see the stored fields only: `beforeCreate` and `beforeReplace` get the input without computed keys, and `afterCreate` gets the stored document, not the one `create` returns. The other hooks only get filters, updates and counts.
 - A name that is a field of the schema (`_id` or a timestamp too) throws in `model()`.
 - A function that throws rejects the read. `aggregate` and `distinct` give stored values only, and `model.collection` gives the documents as the server has them.
@@ -501,21 +525,10 @@ It is the same code on both: `node:net`, `node:tls` and `node:crypto` (for SCRAM
 
 ## Limits
 
-This is `0.2.0`. What it does not do yet:
+This is `0.3.0`. What it does not do yet:
 
-- No binary wire. The server speaks one too, but `format=binary` is refused for now. JSON lines only.
 - No nested populate, plugins or change streams. `$lookup` in `aggregate` is the way to join.
-- `findOneAndUpdate` on a model takes no `arrayFilters` and no projection (the untyped collection takes a projection). Use `updateOne` with `arrayFilters`, or `db.collection()`.
-- An upsert skips the schema's checks on the document that is inserted: required fields are not checked, defaults are not applied, and the filter's values are not transformed. Use `$setOnInsert` to write the required fields on insert (see Upsert):
-
-  ```ts
-  await User.updateOne(
-  	{ email: "new@example.dev" },
-  	{ $set: { name: "New" }, $setOnInsert: { email: "new@example.dev", tags: [], score: 0 } },
-  	{ upsert: true },
-  );
-  ```
-- `$inc` and `$mul` are checked for the field's type, but `.min()` and `.max()` of the field are not enforced on the result.
+- `$mul` is checked for the field's type, but `.min()` and `.max()` of the field are not enforced on its result (they are for `$inc`, see Updates).
 - `Infer` gives `number` for both int and float fields, so a fractional `$inc` on an int field is a runtime `ValidationError` and not a type error.
 - Stages of an aggregate after the first reshaping one are not typed, and a `$[name]` path is only typed for the names in `arrayFilters`.
 - A lost connection fails the requests in flight and is not retried.
@@ -532,7 +545,7 @@ bun test test/bun   # the same code on Bun
 npm run test:dual   # builds, then loads the ESM and CommonJS builds in one process
 ```
 
-`npm test` starts a server of its own on a free port for each test file, so it needs a built `ferrite_db` binary: set `FERRITE_BIN` to its path (`target/release/ferrite_db` in a release build of the server repository). Without it the tests look in a fixed path on the author's machine. `npm run typecheck` also checks the files in `examples/`. They import `ferrite-db`, which resolves to `dist` when run, so run `npm run build` first.
+`npm test` starts a server of its own on a free port for each test file, so it needs a built `ferrite_db` binary: set `FERRITE_BIN` to its path (`target/release/ferrite_db` in a release build of the server repository). Without it the tests look in a fixed path on the author's machine. `FERRITE_FORMAT=binary npm test` runs the connections of the whole suite over the binary wire, and `test/dual-format.test.ts` compares the two formats call by call. `npm run typecheck` also checks the files in `examples/`. They import `ferrite-db`, which resolves to `dist` when run, so run `npm run build` first.
 
 ## License
 

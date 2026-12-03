@@ -189,7 +189,7 @@ describe("a model against the server", () => {
 		const first = await User.updateOne({ email: "up@x.dev" }, { $set: { name: "Up" }, $setOnInsert: { email: "up@x.dev", tags: [] } }, { upsert: true });
 		expect(first.count).toBe(1);
 		expect(first.upsertedId).toBeInstanceOf(ObjectId);
-		const again = await User.updateOne({ email: "up@x.dev" }, { $set: { name: "Up" } }, { upsert: true });
+		const again = await User.updateOne({ email: "up@x.dev" }, { $set: { name: "Up" }, $setOnInsert: { tags: [] } }, { upsert: true });
 		expect(again.upsertedId).toBeUndefined();
 		expect(await User.count({ email: "up@x.dev" })).toBe(1);
 	});
@@ -234,5 +234,31 @@ describe("a model against the server", () => {
 		await expect(Order.updateOne({}, { $set: { "items.$[big].qty": "x" } } as never, { arrayFilters: [{ "big.qty": 1 }] })).rejects.toBeInstanceOf(ValidationError);
 		await Order.updateMany({}, { $set: { "items.$[].qty": 7 } });
 		expect((await Order.findById(order._id))!.items.map((i) => i.qty)).toEqual([7, 7, 7]);
+	});
+
+	it("findOneAndUpdate takes arrayFilters and a projection", async () => {
+		const Order = model("fau_orders", {
+			ref: t.string(),
+			items: t.array(t.object({ sku: t.string(), qty: t.int() })),
+		});
+		const order = await Order.create({ ref: "r1", items: [{ sku: "a", qty: 1 }, { sku: "b", qty: 9 }] });
+		const before = await Order.findOneAndUpdate({ _id: order._id }, { $set: { "items.$[big].qty": 0 } }, { arrayFilters: [{ "big.qty": { $gte: 5 } }] });
+		expect(before!.items).toEqual([{ sku: "a", qty: 1 }, { sku: "b", qty: 9 }]);
+		expect((await Order.findById(order._id))!.items.map((i) => i.qty)).toEqual([1, 0]);
+
+		const kept = await Order.findOneAndUpdate({ _id: order._id }, { $set: { ref: "r2" } }, { projection: { ref: 1, _id: 0 }, returnDocument: "after" });
+		expect(kept).toEqual({ ref: "r2" });
+		const left = await Order.findOneAndUpdate({ _id: order._id }, { $set: { ref: "r3" } }, { projection: { items: 0 } });
+		expect(left).toEqual({ _id: order._id, ref: "r2" });
+		const both = await Order.findOneAndUpdate(
+			{ _id: order._id },
+			{ $inc: { "items.$[e].qty": 5 } },
+			{ arrayFilters: [{ "e.sku": "a" }], projection: { items: 1 }, returnDocument: "after", sort: { ref: 1 } },
+		);
+		expect(both).toEqual({ _id: order._id, items: [{ sku: "a", qty: 6 }, { sku: "b", qty: 0 }] });
+		expect(await Order.findOneAndUpdate({ ref: "none" }, { $set: { ref: "x" } }, { projection: { ref: 1 } })).toBeNull();
+		await expect(
+			Order.findOneAndUpdate({}, { $set: { "items.$[e].qty": "x" } } as never, { arrayFilters: [{ "e.qty": 1 }], projection: { ref: 1 } }),
+		).rejects.toBeInstanceOf(ValidationError);
 	});
 });

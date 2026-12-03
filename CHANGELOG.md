@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- The binary wire: `format=binary` in the connection string or options now works, with the same values, pooling, pipelining, TLS and login as JSON lines. JSON lines stays the default. A string with a lone surrogate is refused with a `BadRequestError`, as the server does for JSON.
+- `findOneAndUpdate` on a model takes `arrayFilters` and `projection`, typed as in `updateOne` and `select()`. A projected result has no computed fields.
+- `$inc` keeps the `.min()` and `.max()` of the field: the bound is added to the filter (`$inc: { stock: -1 }` with `.min(0)` also needs `stock >= 1`, joined with `$and` if the filter has `stock`), so a write that would leave the range matches nothing and does not throw (a document that lacks an optional field starts from the amount, so it matches when the amount is in range). For `updateOne`, `updateMany` and `findOneAndUpdate`. An `$inc` toward a bound with `upsert: true`, or through `$[]`, `$[name]` or `$`, throws a `ValidationError`.
+- An upsert that inserts follows the schema: defaults go in `$setOnInsert` for the top level fields the update and the filter don't write, and a required field that nothing makes is a `ValidationError` before anything is sent. This affects `updateOne`, `updateMany` and `findOneAndUpdate` with `upsert: true`. An upsert whose update lacks a required field (and the filter doesn't pin it) now throws even if the document exists, so put it in `$setOnInsert`.
+
 ## 0.2.0
 
 - `timestamps` option of `model()`: `createdAt` and `updatedAt`, set on create, update, replace and upsert, with the names configurable and each one optional. They are part of the model's types.

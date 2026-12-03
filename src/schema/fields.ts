@@ -96,6 +96,10 @@ abstract class NumberField extends Field<number> {
 		return this.with({ highest: limit });
 	}
 
+	override _bounds() {
+		return { min: this.lowest, max: this.highest };
+	}
+
 	protected abstract _type(value: unknown): string | undefined;
 
 	protected _check(value: unknown, path: string, issues: Issue[]): unknown {
@@ -165,6 +169,10 @@ export class BigIntField extends Field<bigint> {
 
 	max(limit: bigint): this {
 		return this.with({ highest: limit });
+	}
+
+	override _bounds() {
+		return { min: this.lowest, max: this.highest };
 	}
 
 	protected _check(value: unknown, path: string, issues: Issue[]): unknown {

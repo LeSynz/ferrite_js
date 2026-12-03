@@ -78,6 +78,16 @@ describe("computed", () => {
 		expect(fn).not.toHaveBeenCalled();
 	});
 
+	it("skips them for a findOneAndUpdate with a projection", async () => {
+		const fn = vi.fn(computed.fullName);
+		const User = model("fau_select", shape, { computed: { fullName: fn } });
+		await User.create({ first: "Ada", last: "Lovelace" });
+		fn.mockClear();
+		expect(await User.findOneAndUpdate({ first: "Ada" }, { $set: { last: "King" } }, { projection: { last: 1, _id: 0 }, returnDocument: "after" })).toEqual({ last: "King" });
+		expect(fn).not.toHaveBeenCalled();
+		expect((await User.findOneAndUpdate({ first: "Ada" }, { $set: { last: "Byron" } }, { returnDocument: "after" }))!.fullName).toBe("Ada Byron");
+	});
+
 	it("strips them from what is written back", async () => {
 		const User = model("strip", shape, { computed });
 		const ada = await User.create({ first: "Ada", last: "Lovelace", fullName: "made up" } as never);

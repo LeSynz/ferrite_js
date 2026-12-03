@@ -9,9 +9,10 @@ import { Schema, t, ValidationError, type Doc, type DocInput, type Field, type I
 import type { Flatten } from "../schema/types.js";
 import { encodePipeline, plain, type Pipeline } from "./aggregate.js";
 import { elementOf, encodeFilter, isPlain, type Element, type Filter } from "./filter.js";
+import type { Projected, Projection } from "./projection.js";
 import { ModelQuery, type Populated, type QueryState, type Refs } from "./query.js";
 import type { Sort } from "./sort.js";
-import { encodeUpdate, validateUpdate, type ArrayFilter, type ArrayFilters, type UpdateOps } from "./update.js";
+import { completeUpsert, encodeUpdate, keepBounds, validateUpdate, type ArrayFilter, type ArrayFilters, type UpdateOps } from "./update.js";
 
 export interface ModelOptions {
 	// without it the default client is used
@@ -29,6 +30,9 @@ export type Computed<D> = { [name: string]: (doc: D) => unknown };
 type Read<S extends Shape, X> = Flatten<Doc<S> & X>;
 
 type Maybe<T> = T | Promise<T>;
+
+// what findOneAndUpdate gives back: the read doc, or the shape of its projection P
+type Updated<D, R, P> = [P] extends [undefined] ? R : Projected<D, P>;
 
 // not run for model.collection. A throwing before hook stops the call; a throwing after hook can't undo the write
 export interface Hooks<S extends Shape> {
@@ -205,7 +209,7 @@ export class Model<S extends Shape, X extends object = {}> {
 		return found.length > 0;
 	}
 
-	// upsert skips validation and defaults; put required fields in $setOnInsert or use create()
+	// an upsert that inserts follows the schema: see completeUpsert
 	async updateOne<const F extends ArrayFilters = readonly []>(
 		filter: Filter<Doc<S>>,
 		update: UpdateOps<Doc<S>, ArrayFilterNames<F>>,
@@ -213,12 +217,12 @@ export class Model<S extends Shape, X extends object = {}> {
 	): Promise<UpdateResult> {
 		const wire = this.filter(filter);
 		const changed = await this.beforeUpdate(filter, update);
-		const result = await this.raw.updateOne(wire, this.update(changed, options.upsert), writeOptions(options));
+		const sent = this.update(filter, changed, options.upsert);
+		const result = await this.raw.updateOne(keepBounds(this.schema, wire, changed as Record<string, unknown>, options.upsert), sent, writeOptions(options));
 		await this.afterUpdate(result, filter, changed);
 		return result;
 	}
 
-	// same upsert caveat as updateOne
 	async updateMany<const F extends ArrayFilters = readonly []>(
 		filter: Filter<Doc<S>>,
 		update: UpdateOps<Doc<S>, ArrayFilterNames<F>>,
@@ -226,7 +230,8 @@ export class Model<S extends Shape, X extends object = {}> {
 	): Promise<UpdateResult> {
 		const wire = this.filter(filter);
 		const changed = await this.beforeUpdate(filter, update);
-		const result = await this.raw.updateMany(wire, this.update(changed, options.upsert), writeOptions(options));
+		const sent = this.update(filter, changed, options.upsert);
+		const result = await this.raw.updateMany(keepBounds(this.schema, wire, changed as Record<string, unknown>, options.upsert), sent, writeOptions(options));
 		await this.afterUpdate(result, filter, changed);
 		return result;
 	}
@@ -262,17 +267,21 @@ export class Model<S extends Shape, X extends object = {}> {
 		return result;
 	}
 
-	// upsert caveat as in updateOne
-	async findOneAndUpdate(
+	// a projected doc is not whole, so it gets no computed fields
+	async findOneAndUpdate<const F extends ArrayFilters = readonly [], const P extends Projection<Doc<S>> | undefined = undefined>(
 		filter: Filter<Doc<S>>,
-		update: UpdateOps<Doc<S>, never>,
-		options: { sort?: Sort<Doc<S>>; upsert?: boolean; returnDocument?: "before" | "after" } = {},
-	): Promise<Read<S, X> | null> {
+		update: UpdateOps<Doc<S>, ArrayFilterNames<F>>,
+		options: WriteOptions<F> & { sort?: Sort<Doc<S>>; projection?: P; returnDocument?: "before" | "after" } = {},
+	): Promise<Updated<Doc<S>, Read<S, X>, P> | null> {
 		const wire = this.filter(filter);
 		const changed = await this.beforeUpdate(filter, update);
-		const doc = await this.raw.findOneAndUpdate(wire, this.update(changed, options.upsert), options as { upsert?: boolean });
+		const sent = this.update(filter, changed, options.upsert);
+		const bounded = keepBounds(this.schema, wire, changed as Record<string, unknown>, options.upsert);
+		const doc = await this.raw.findOneAndUpdate(bounded, sent, { ...options, ...writeOptions(options) } as { upsert?: boolean });
 		await this.afterUpdate({ count: doc === null ? 0 : 1 }, filter, changed);
-		return doc === null ? null : this.read(this.schema.decode(doc));
+		if (doc === null) return null;
+		const found = this.schema.decode(doc);
+		return (options.projection === undefined ? this.read(found) : found) as never;
 	}
 
 	async findOneAndDelete(filter: Filter<Doc<S>>, options: { sort?: Sort<Doc<S>> } = {}): Promise<Read<S, X> | null> {
@@ -357,8 +366,9 @@ export class Model<S extends Shape, X extends object = {}> {
 		return encodeFilter(this.schema, filter as Record<string, unknown>);
 	}
 
-	private update(update: object, upsert = false): Record<string, unknown> {
-		return encodeUpdate(this.schema, validateUpdate(this.schema, this.stampUpdate(update as Record<string, unknown>, upsert)));
+	private update(filter: object, update: object, upsert = false): Record<string, unknown> {
+		const checked = validateUpdate(this.schema, this.stampUpdate(update as Record<string, unknown>, upsert));
+		return encodeUpdate(this.schema, upsert ? completeUpsert(this.schema.shape, filter as Record<string, unknown>, checked) : checked);
 	}
 
 	// a replacement always gets a new updatedAt

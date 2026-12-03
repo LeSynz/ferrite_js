@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import net from "node:net";
 import tls from "node:tls";
+import { decode, encode, MAGIC } from "./binary.js";
 import { parse, serialize } from "./codec.js";
 import {
 	AuthenticationError,
@@ -17,9 +18,14 @@ import { Scram } from "./scram.js";
 
 export type Reply = Record<string, unknown> & { ok: true };
 
+// a request as it is written: a line of JSON, or a length and a document
+export function frame(message: unknown, format: Settings["format"]): string | Buffer {
+	return format === "binary" ? encode(message) : serialize(message) + "\n";
+}
+
 // a request on its way: waiting in the pool, or written and waiting for its reply
 export interface Job {
-	line: string;
+	data: string | Buffer;
 	resolve: (reply: Reply) => void;
 	reject: (error: unknown) => void;
 	timer?: NodeJS.Timeout;
@@ -39,6 +45,8 @@ export class Connection {
 	private pending: Job[] = [];
 	private chunks: Buffer[] = [];
 	private size = 0;
+	// binary: the size of the frame that is being read, with its length, once the length has arrived
+	private need = 0;
 	private idleTimer: NodeJS.Timeout | undefined;
 	private socketError: Error | undefined;
 	private expired = false;
@@ -67,6 +75,9 @@ export class Connection {
 		const timer = connectTimeout > 0 ? setTimeout(() => this.expire(), connectTimeout) : undefined;
 		try {
 			await this.connect();
+			if (this.settings.format === "binary") {
+				this.socket!.write(MAGIC);
+			}
 			await this.login();
 			if (this.settings.database !== undefined) {
 				await this.exchange({ cmd: "use", db: this.settings.database });
@@ -89,7 +100,7 @@ export class Connection {
 		job.connection = this;
 		this.pending.push(job);
 		this.socket!.ref();
-		this.socket!.write(job.line);
+		this.socket!.write(job.data);
 	}
 
 	// The request timed out. The server still answers it, and the replies come in order, so it keeps its
@@ -233,13 +244,17 @@ export class Connection {
 	// one request and its reply, on a connection that is not in the pool yet
 	private exchange(message: unknown): Promise<Reply> {
 		return new Promise((resolve, reject) => {
-			this.write({ line: serialize(message) + "\n", resolve, reject });
+			this.write({ data: frame(message, this.settings.format), resolve, reject });
 		});
 	}
 
 	private onData(chunk: Buffer): void {
 		if (!this.settings.tls && this.pending.length > 0 && !this.ready && chunk[0] === 0x15 && chunk[1] === 0x03) {
 			this.die(new ConnectionError("the server wants TLS, add tls=true to the connection string"));
+			return;
+		}
+		if (this.settings.format === "binary") {
+			this.onFrames(chunk);
 			return;
 		}
 		let start = 0;
@@ -266,7 +281,7 @@ export class Connection {
 				this.size = 0;
 			}
 			if (text.length > 0) {
-				this.onLine(text);
+				this.onReply(text);
 			}
 			if (this.dead) {
 				return;
@@ -275,10 +290,46 @@ export class Connection {
 		}
 	}
 
-	private onLine(text: string): void {
+	// frames are cut out of the buffer without copying, and a partial one waits for the rest of its bytes
+	private onFrames(chunk: Buffer): void {
+		this.chunks.push(chunk);
+		this.size += chunk.length;
+		for (;;) {
+			if (this.need === 0) {
+				if (this.size < 4) {
+					return;
+				}
+				if (this.chunks[0]!.length < 4) {
+					this.chunks = [Buffer.concat(this.chunks, this.size)];
+				}
+				const length = this.chunks[0]!.readUInt32LE(0);
+				if (length > this.settings.maxLine) {
+					this.die(new ProtocolError(`a reply is longer than maxLine (${this.settings.maxLine} bytes)`));
+					return;
+				}
+				this.need = 4 + length;
+			}
+			if (this.size < this.need) {
+				return;
+			}
+			const all = this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks, this.size);
+			const rest = all.subarray(this.need);
+			const body = all.subarray(4, this.need);
+			this.chunks = rest.length > 0 ? [rest] : [];
+			this.size = rest.length;
+			this.need = 0;
+			this.onReply(body);
+			if (this.dead) {
+				return;
+			}
+		}
+	}
+
+	private onReply(raw: string | Buffer): void {
 		const job = this.pending.shift();
 		if (job === undefined) {
-			this.die(new ConnectionLostError(`the server sent a reply nobody asked for: ${text.slice(0, 200)}`));
+			const what = typeof raw === "string" ? `: ${raw.slice(0, 200)}` : "";
+			this.die(new ConnectionLostError(`the server sent a reply nobody asked for${what}`));
 			return;
 		}
 		clearTimeout(job.timer);
@@ -290,7 +341,7 @@ export class Connection {
 
 		let reply: unknown;
 		try {
-			reply = parse(text, this.settings.tagFloats);
+			reply = typeof raw === "string" ? parse(raw, this.settings.tagFloats) : decode(raw, this.settings.tagFloats);
 		} catch (error) {
 			job.reject(error);
 			this.die(error);

@@ -111,7 +111,7 @@ export function isPlain(value: unknown): value is Record<string, unknown> {
 	return proto === Object.prototype || proto === null;
 }
 
-function isOperators(value: unknown): value is Record<string, unknown> {
+export function isOperators(value: unknown): value is Record<string, unknown> {
 	if (!isPlain(value)) return false;
 	const keys = Object.keys(value);
 	return keys.length > 0 && keys.every((key) => key.startsWith("$"));

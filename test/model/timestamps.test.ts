@@ -88,6 +88,15 @@ describe("timestamps", () => {
 		expect(after).toMatchObject({ n: 7, createdAt: T0, updatedAt: T1 });
 	});
 
+	it("stamps a findOneAndUpdate that has a projection", async () => {
+		const Stamped = model("fau_stamps", shape, { timestamps: true });
+		const doc = await Stamped.create({ name: "a" });
+		vi.setSystemTime(T1);
+		const got = await Stamped.findOneAndUpdate({ name: "a" }, { $set: { n: 2 } }, { projection: { updatedAt: 1, _id: 0 }, returnDocument: "after" });
+		expect(got).toEqual({ updatedAt: T1 });
+		expect(await Stamped.findById(doc._id)).toMatchObject({ n: 2, createdAt: T0, updatedAt: T1 });
+	});
+
 	it("keeps the other operators and the array filters when it adds to $set", async () => {
 		const Tagged = model("tagged", { tags: t.array(t.object({ k: t.string(), v: t.int() })) }, { timestamps: true });
 		const doc = await Tagged.create({ tags: [{ k: "a", v: 1 }, { k: "b", v: 1 }] });
@@ -159,7 +168,10 @@ describe("timestamps", () => {
 		expect(old).toMatchObject({ updatedAt: T0 });
 		expect(old).not.toHaveProperty("createdAt");
 		await Stamped.updateOne({ name: "nobody" }, {}, { upsert: true });
-		expect(await raw.findOne({ name: "nobody" })).not.toHaveProperty("updatedAt");
+		expect(await raw.findOne({ name: "nobody" })).toMatchObject({ createdAt: T0, updatedAt: T0 });
+		await raw.insertOne({ name: "bare" });
+		await Stamped.updateOne({ name: "bare" }, {});
+		expect(await raw.findOne({ name: "bare" })).not.toHaveProperty("updatedAt");
 	});
 
 	it("replaceOne refreshes updatedAt and keeps the createdAt it is given", async () => {

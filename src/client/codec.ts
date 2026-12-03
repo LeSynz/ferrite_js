@@ -149,7 +149,7 @@ function bigInt(text: string): boolean {
 	return longDigits.test(text) && bigInts.test(text);
 }
 
-function put(object: Record<string, unknown>, key: string, value: unknown): void {
+export function put(object: Record<string, unknown>, key: string, value: unknown): void {
 	if (key === "__proto__") {
 		Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
 	} else {

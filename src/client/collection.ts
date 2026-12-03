@@ -169,6 +169,7 @@ export interface UpdateOptions {
 export interface FindOneAndUpdateOptions<T = Document> {
 	sort?: Sort;
 	upsert?: boolean;
+	arrayFilters?: Record<string, unknown>[];
 	projection?: Projection<T>;
 	returnDocument?: "before" | "after";
 }

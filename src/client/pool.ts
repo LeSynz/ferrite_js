@@ -1,5 +1,4 @@
-import { serialize } from "./codec.js";
-import { Connection, type Job, type Reply } from "./connection.js";
+import { Connection, frame, type Job, type Reply } from "./connection.js";
 import { AuthenticationError, ConnectionError, LimitError, TimeoutError } from "./errors.js";
 import { MAX_REQUEST, type Settings } from "./options.js";
 
@@ -36,13 +35,13 @@ export class Pool {
 				reject(this.refused);
 				return;
 			}
-			const line = serialize(message) + "\n";
+			const data = frame(message, this.settings.format);
 			// the server hangs up on a longer one, which would fail the requests next to it
-			if (Buffer.byteLength(line) > MAX_REQUEST) {
+			if ((typeof data === "string" ? Buffer.byteLength(data) : data.length - 4) > MAX_REQUEST) {
 				reject(new LimitError("limit", `the request is longer than the server takes (${MAX_REQUEST >> 20} MiB)`));
 				return;
 			}
-			const job: Job = { line, resolve, reject };
+			const job: Job = { data, resolve, reject };
 			if (timeout > 0) {
 				job.timer = setTimeout(() => this.timedOut(job, timeout), timeout);
 			}

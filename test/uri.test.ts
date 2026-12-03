@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { connect } from "../src/client/client.js";
 import { ConfigError } from "../src/client/errors.js";
 import { resolveOptions } from "../src/client/options.js";
 import { parseUri } from "../src/client/uri.js";
@@ -87,10 +86,6 @@ describe("connection string", () => {
 		expect(resolveOptions("ferrite://h/?format=json").format).toBe("json");
 		expect(resolveOptions("ferrite://h/?format=binary").format).toBe("binary");
 		fails("ferrite://h/?format=bson");
-	});
-
-	test("binary is parsed, and connect says it is not there yet", async () => {
-		await expect(connect("ferrite://127.0.0.1:1/?format=binary")).rejects.toThrow(/binary wire is not supported yet/);
 	});
 
 	test("the options of this client", () => {

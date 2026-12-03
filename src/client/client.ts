@@ -90,9 +90,6 @@ export class Client {
 // Connects with a ferrite:// string or options, and fails here if the server can't be reached or the login is wrong.
 export async function connect(uriOrOptions: string | ConnectOptions, extra?: ConnectOptions): Promise<Client> {
 	const settings = resolveOptions(uriOrOptions, extra);
-	if (settings.format === "binary") {
-		throw new ConfigError("the binary wire is not supported yet, use format=json");
-	}
 	const pool = new Pool(settings);
 	await pool.start();
 	const client = new Client(pool, settings);

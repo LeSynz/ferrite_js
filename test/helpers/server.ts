@@ -96,7 +96,11 @@ export class TestServer {
 	}
 
 	uri(pathAndQuery = ""): string {
-		return `ferrite://127.0.0.1:${this.port}${pathAndQuery}`;
+		let text = `ferrite://127.0.0.1:${this.port}${pathAndQuery}`;
+		if (process.env.FERRITE_FORMAT === "binary") {
+			text += (text.includes("?") ? "&" : text.endsWith(`${this.port}`) ? "/?" : "?") + "format=binary";
+		}
+		return text;
 	}
 
 	// kill -9, so nothing is flushed or closed politely
