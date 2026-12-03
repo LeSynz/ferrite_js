@@ -262,6 +262,106 @@ const gone = await User.findOneAndDelete({ email: "bob@example.dev" }, { sort: {
 
 The find and the change happen under one lock on the server. They return the document, or `null` if nothing matched. The default is the document `before` the change.
 
+## Timestamps
+
+```ts
+const Post = model("posts", { title: t.string() }, { timestamps: true });
+const post = await Post.create({ title: "Hi" }); // { _id, title, createdAt, updatedAt }
+await Post.updateOne({ _id: post._id }, { $set: { title: "Hello" } }); // updatedAt is now
+```
+
+`timestamps: true` adds `createdAt` and `updatedAt` (dates) to the schema and to `Infer`; they are optional in `create`. The time is the clock of the process that calls, not the server's. `create` and `insertMany` set both (the same time for one call, unless you pass your own). `updateOne`, `updateMany`, `findOneAndUpdate` and `replaceOne` set `updatedAt`, and an upsert also sets `createdAt` through `$setOnInsert`. Other names, or one of them left out:
+
+```ts
+model("posts", shape, { timestamps: { createdAt: "created", updatedAt: false } });
+```
+
+Things to know:
+
+- An update that changes nothing (`{}` or `{ $set: {} }`) does not set `updatedAt`, and with `upsert` it does not set `createdAt` either.
+- A path you write yourself (in `$set`, `$currentDate` and so on) is left alone, since the server refuses two updates of one path.
+- `replaceOne` always sets a new `updatedAt`. It replaces the whole document, so give it the `createdAt` you read (a document from `findOne` has it), or it becomes the time of the replace.
+- Only calls through the model stamp. `Post.collection` and `db.collection()` write what you give them.
+- The shape can't have a field of the same name: `model()` throws.
+
+## Hooks
+
+```ts
+const User = model("users", { email: t.string(), password: t.string() }, {
+	hooks: {
+		beforeCreate: async (doc) => ({ ...doc, password: await hash(doc.password) }),
+		afterDelete: (result, filter) => audit("users deleted", result.deleted, filter),
+	},
+});
+```
+
+Plain functions in the options of `model()`, typed from the schema, sync or async. No `this`: a `before` hook gets the arguments of the call and returns what is sent, so it can change them.
+
+| Method | Hooks |
+| --- | --- |
+| `create`, `insertMany` | `beforeCreate(doc)` returns the doc, `afterCreate(doc)` gets the stored doc with its `_id`. Both run for each document. |
+| `updateOne`, `updateMany`, `findOneAndUpdate` | `beforeUpdate(filter, update)` returns the update, `afterUpdate(result, filter, update)` |
+| `replaceOne` | `beforeReplace(filter, doc)` returns the doc, `afterReplace(result, filter, doc)` |
+| `deleteOne`, `deleteMany`, `findOneAndDelete` | `beforeDelete(filter)`, `afterDelete(result, filter)` |
+
+`result` is what the method returns (`{ count }` or `{ deleted }`). For `findOneAndUpdate` and `findOneAndDelete` it is `{ count: 1 }` or `{ deleted: 1 }` if a document was returned and `0` if not. The `after` hooks get the update or doc the `before` hook returned (without the timestamps).
+
+- A `before` hook that throws cancels the call and nothing is sent. A filter with an `undefined` in it is refused before any hook runs. An `after` hook that throws rejects the call, but the write is done.
+- `beforeCreate` runs before the schema parses the document, so it can fix up or hash a value that would not pass yet. What it returns is then validated, and the timestamps are added after it.
+- `beforeUpdate` and `beforeReplace` also run first: the timestamps are added to what they return, so `updatedAt` is never lost. A hook that returns an empty update sends nothing, and no `updatedAt`.
+- `create` with an array and `insertMany` start the hooks of all documents at once, not one after the other.
+- Only calls through the model run hooks. `User.collection` and `db.collection()` don't, and neither does anything done on the server.
+- `bind()` keeps the hooks.
+
+## Computed fields
+
+```ts
+const User = model("users", { first: t.string(), last: t.string() }, {
+	computed: { fullName: (u) => `${u.first} ${u.last}` },
+});
+const user = await User.create({ first: "Ada", last: "Lovelace" });
+user.fullName; // "Ada Lovelace", a string in the type
+```
+
+Plain functions of the stored document, sync only, in the options of `model()`. Each one gets the document as the schema has it (defaults filled in, timestamps included, without the other computed fields). The results are added to `find`, `findOne`, `findById`, the result of `create`, and the documents `findOneAndUpdate` and `findOneAndDelete` return, and to `Infer`. They are worked out on every read, and never stored.
+
+- They are not fields. They are not in the types of filters, sorts, projections or updates, and they are not in `Input`. This is checked by the types only: a filter on one at runtime matches nothing, and a `$set` of one is refused like any unknown field.
+- A document you read can be passed back. A computed key in what you give `create`, `insertMany` or `replaceOne` is dropped before it is validated, so it is never sent.
+- `select()` results do not have them, since a projected document is not whole. The functions are not called for it.
+- Hooks see the stored fields only: `beforeCreate` and `beforeReplace` get the input without computed keys, and `afterCreate` gets the stored document, not the one `create` returns. The other hooks only get filters, updates and counts.
+- A name that is a field of the schema (`_id` or a timestamp too) throws in `model()`.
+- A function that throws rejects the read. `aggregate` and `distinct` give stored values only, and `model.collection` gives the documents as the server has them.
+- `bind()` keeps them. There are no getters or setters on fields: call a helper function where you need one.
+
+## Populate
+
+```ts
+const User = model("users", { name: t.string() });
+const Tag = model("tags", { label: t.string() });
+const Post = model("posts", {
+	title: t.string(),
+	author: t.objectId().ref(User),
+	tags: t.array(t.objectId().ref(Tag)),
+});
+
+const posts = await Post.find().populate("author", "tags");
+posts[0].author.name; // author is { _id, name } | null, not an ObjectId
+posts[0].tags;        // ({ _id, label } | null)[]
+await Post.findOne({ title: "Hi" }, { populate: ["author"] });
+await Post.findById(id, { populate: ["author"] });
+```
+
+`t.objectId().ref(Model)` marks a field (or an array element) as the id of a document of that model. It is stored as a plain ObjectId, and `populate()` replaces the ids in the result by the documents, in the result type too. The other paths keep their types. Populating a path that is not a reference is a type error, and throws a `TypeError` at runtime before anything is sent. Only top-level paths work, and nested populate is not built. `findOneAndUpdate` and `findOneAndDelete` do not populate.
+
+It is done on the client, with one extra `find` with `$in` on the referenced model for each populated path, and the join in memory. The server's `$lookup` could do it in one request, but it gives arrays to unwind, runs below the model so the referenced model's computed fields and decoding would be lost, and would need a pipeline for each path and for each combination with `select()`.
+
+- A missing document gives `null`, and in an array every element does, so the places stay the same. An absent or `null` field is left as it is, and a path with no ids sends no request.
+- The referenced model is read through its own model, so its computed fields are in the populated documents. It uses its own database: the default client, or the `db` it was made with. If it has none you get a `NotConnectedError` that names the path and the model. `bind()` on the model that populates does not change this.
+- Computed fields of the model that populates are worked out from the stored document, so they see the ids, never the populated documents (the types of the functions say `ObjectId` as well). They are in the populated result as always.
+- `select()` works in either order. Populated paths that the projection keeps are populated, and a path it leaves out stays out, so nothing is looked up for it.
+- The same referenced document is one object in every result that points at it, so don't change it in place. Pass an id, not a populated document, back to `create` or `replaceOne`: a document is refused like any wrong type.
+- Call `.ref()` first: `t.objectId().ref(User).optional()`. The model has to be defined before the schema that refers to it.
+
 ## Indexes
 
 Fields marked `.unique()` or `.index()` declare indexes, and `schema.index()` declares compound ones. The server has no index directions, so the value for each path is `1`, and any other value is a type error and throws at runtime:

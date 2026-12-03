@@ -29,6 +29,11 @@ export class Schema<S extends Shape> {
 		this.root = new ObjectField({ _id: new ObjectIdField().optional(), ...shape });
 	}
 
+	// The same schema with more fields, and the same compound indexes
+	extend<E extends Shape>(fields: E): Schema<S & E> {
+		return new Schema({ ...this.shape, ...fields }, this.compound);
+	}
+
 	// Checks the input, trims and lowercases, fills in defaults. Throws a ValidationError with every issue.
 	parse(input: unknown, options: ParseOptions = {}): Draft<S> {
 		const issues: Issue[] = [];

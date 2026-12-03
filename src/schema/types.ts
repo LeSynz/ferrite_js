@@ -1,10 +1,10 @@
 import type { Float, ObjectId } from "../client/values.js";
 import type { Field } from "./field.js";
 
-export type AnyField = Field<unknown, unknown, boolean, boolean>;
+export type AnyField = Field<unknown, unknown, boolean, boolean, unknown>;
 export type Shape = { readonly [key: string]: AnyField };
 
-type Flatten<T> = { [K in keyof T]: T[K] } & {};
+export type Flatten<T> = { [K in keyof T]: T[K] } & {};
 
 // A key is optional when read if it can be absent and has no default to fill it
 type OptionalOut<S extends Shape> = {

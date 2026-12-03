@@ -1,6 +1,6 @@
 import { Float, isFloat, isObjectId, type ObjectId } from "../client/values.js";
 import type { Issue } from "./errors.js";
-import { Field, expected, join } from "./field.js";
+import { Field, expected, join, type RefTarget } from "./field.js";
 import type { AnyField, ObjectIn, ObjectOut, Shape } from "./types.js";
 
 const I64_MIN = -(2n ** 63n);
@@ -233,6 +233,17 @@ export class DateField extends Field<Date> {
 
 export class ObjectIdField extends Field<ObjectId> {
 	readonly kind = "objectId";
+	private target: RefTarget | undefined = undefined;
+
+	// The id of a document of that model, for populate(). Call it before optional(), nullable() and default().
+	ref<D>(target: RefTarget<D>): Field<ObjectId, ObjectId, false, false, D> {
+		if (typeof target?.find !== "function") throw new TypeError("ref() needs a model, is it defined before this schema?");
+		return this.with({ target }) as unknown as Field<ObjectId, ObjectId, false, false, D>;
+	}
+
+	override _ref(): RefTarget | undefined {
+		return this.target;
+	}
 
 	protected _check(value: unknown, path: string, issues: Issue[]): unknown {
 		if (!isObjectId(value)) issues.push({ path, message: expected("an ObjectId", value) });
@@ -289,7 +300,10 @@ export class AnyValueField extends Field<unknown> {
 
 export class ArrayField<El extends Field<unknown, unknown, false, boolean>> extends Field<
 	El["~out"][],
-	El["~in"][]
+	El["~in"][],
+	false,
+	false,
+	El["~ref"]
 > {
 	readonly kind = "array";
 	private shortest: number | undefined = undefined;
@@ -305,6 +319,10 @@ export class ArrayField<El extends Field<unknown, unknown, false, boolean>> exte
 
 	max(length: number): this {
 		return this.with({ longest: length });
+	}
+
+	override _ref(): RefTarget | undefined {
+		return this.element._ref();
 	}
 
 	override _child(segment: string): AnyField | undefined {

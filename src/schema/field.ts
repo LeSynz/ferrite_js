@@ -61,16 +61,26 @@ export function expected(what: string, value: unknown): string {
 	return `expected ${what}, got ${describe(value)}`;
 }
 
+// What ref() takes: a model. D is what it reads, which populate() puts in place of the id.
+export interface RefTarget<D = unknown> {
+	readonly name: string;
+	readonly "~out": D;
+	find(filter: any): PromiseLike<unknown[]>;
+}
+
 export abstract class Field<
 	Out,
 	In = Out,
 	Opt extends boolean = false,
 	Def extends boolean = false,
+	Ref = unknown,
 > {
 	declare readonly "~out": Out;
 	declare readonly "~in": In;
 	declare readonly "~opt": Opt;
 	declare readonly "~def": Def;
+	// the document a reference points at, unknown for a field that is not one
+	declare readonly "~ref": Ref;
 
 	abstract readonly kind: FieldKind;
 
@@ -81,19 +91,19 @@ export abstract class Field<
 	private fallback: (() => unknown) | undefined = undefined;
 	private rules: readonly Rule[] = [];
 
-	optional(): Field<Out, In, true, Def> {
-		return this.with({ isOptional: true }) as unknown as Field<Out, In, true, Def>;
+	optional(): Field<Out, In, true, Def, Ref> {
+		return this.with({ isOptional: true }) as unknown as Field<Out, In, true, Def, Ref>;
 	}
 
-	nullable(): Field<Out | null, In | null, Opt, Def> {
-		return this.with({ isNullable: true }) as unknown as Field<Out | null, In | null, Opt, Def>;
+	nullable(): Field<Out | null, In | null, Opt, Def, Ref> {
+		return this.with({ isNullable: true }) as unknown as Field<Out | null, In | null, Opt, Def, Ref>;
 	}
 
 	// A function is called for each parse. Any other value is copied for each parse, so a default is
 	// never shared between documents.
-	default(value: In | (() => In)): Field<Out, In, Opt, true> {
+	default(value: In | (() => In)): Field<Out, In, Opt, true, Ref> {
 		const make = typeof value === "function" ? (value as () => unknown) : () => copy(value);
-		return this.with({ fallback: make }) as unknown as Field<Out, In, Opt, true>;
+		return this.with({ fallback: make }) as unknown as Field<Out, In, Opt, true, Ref>;
 	}
 
 	unique(): this {
@@ -156,6 +166,11 @@ export abstract class Field<
 	_indexes(path: string, found: Map<string, boolean>): void {
 		if (path === "" || !(this.isUnique || this.isIndexed)) return;
 		found.set(path, (found.get(path) ?? false) || this.isUnique);
+	}
+
+	// the model this field's ids point at, for populate()
+	_ref(): RefTarget | undefined {
+		return undefined;
 	}
 
 	// The field one path segment down, or undefined

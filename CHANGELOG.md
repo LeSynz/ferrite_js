@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- `timestamps` option of `model()`: `createdAt` and `updatedAt`, set on create, update, replace and upsert, with the names configurable and each one optional. They are part of the model's types.
+- `hooks` option of `model()`: `beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeReplace`, `afterReplace`, `beforeDelete` and `afterDelete`, typed from the schema, sync or async. A throwing `before` hook cancels the call. They run only for calls through the model, not `model.collection`.
+- `computed` option of `model()`: plain functions of the stored document whose results are added to every read and to the model's types, never stored, and dropped from documents written back. Left out of `select()` results, and not visible to hooks.
+- `populate`: `t.objectId().ref(Model)` (also as an array element) and `.populate("author")` on `find()`, or `{ populate: [...] }` in `findOne` and `findById`. The result type gets the document in place of the id, `null` where it is gone. It is two queries joined on the client (one `$in` find per path) rather than the server's `$lookup`, so the referenced model's computed fields apply. Top-level paths only, no nested populate, none for `findOneAnd*`.
+
 ## 0.1.0
 
 First release.
