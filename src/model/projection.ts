@@ -47,3 +47,6 @@ export type Projected<D, P> = string extends keyof P
 			? Cut<D, P>
 			: DeepPartial<D>
 		: DeepPartial<D>;
+
+// a hidden key H is left out of what P gives back, unless P names it
+export type Seen<D, P, H extends PropertyKey> = [H] extends [never] ? Projected<D, P> : Projected<D, P & { [K in Exclude<H, keyof P>]: 0 }>;

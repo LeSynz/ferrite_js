@@ -78,7 +78,8 @@ const client = await connect("ferrite://127.0.0.1/shop", { poolSize: 8, timeout:
 | `poolSize` | `4` | connections in the pool, opened when needed (1 to 256) |
 | `pipeline` | `8` | requests on the wire at once on one connection (1 to 1024) |
 | `connectTimeout` | `10000` | ms to open a connection. 0 is no limit |
-| `timeout` | `0` | ms for one request, from the call to the reply. 0 is no limit. A request that runs out fails alone with `TimeoutError`, and the connection and the requests on it carry on |
+| `timeout` | `30000` | ms for one request, from the call to the reply. 0 is no limit. A request that runs out fails alone with `TimeoutError`, and the connection and the requests on it carry on |
+| `keepAlive` | `10000` | TCP keepalive: probes start after a connection was quiet this long, so a peer that vanished without a reset (a power cut, a cut cable) is noticed. 0 is off |
 | `idleTimeout` | `30000` | ms before an unused connection is closed (the server drops one after 60 s) |
 | `tagFloats` | `false` | the untyped client returns floats as `Float` instances, see [The untyped client](#the-untyped-client) |
 | `maxLine` | 128 MiB | the longest reply (a line, or a message on the binary wire), in bytes |
@@ -87,9 +88,26 @@ const client = await connect("ferrite://127.0.0.1/shop", { poolSize: 8, timeout:
 
 The `tls` options need `tls=true`, and the connection string and object forms take the same names. With a user and password or a token, set `tls=true` on anything that is not loopback: without it the token and the data are sent in plain text. A wrong login fails in `connect()` with an `AuthenticationError`. The server locks an address out for a minute after five wrong logins (error code `limit`).
 
-`connect()` checks the server and the login before it returns. Requests are spread over the pool, up to `pipeline` at a time on each connection. A connection that is lost is replaced on the next request, and the request that was in flight fails with `ConnectionLostError`. It is not retried, since a write may have gone through. If the login is refused on such a reconnect (the password was changed, say), the client does not try again: every request fails with that `AuthenticationError` until you close the client and connect with the new login, so the server's lockout is not set off. A request longer than 16 MiB, the most the server takes, is refused at once with `LimitError` and nothing is sent.
+`connect()` checks the server and the login before it returns. Requests are spread over the pool, up to `pipeline` at a time on each connection. A connection that is lost is replaced on the next request, and the request that was in flight fails with `ConnectionLostError`. It is not retried, since a write may have gone through. If the peer vanishes without closing the socket, nothing tells the client, and a request in flight fails with `TimeoutError` when `timeout` runs out (30 s unless you change it); keepalive finds a dead connection that is idle. `connect()` does not retry either: if the server may be restarting when your app starts, retry around it (a `ConnectionError` with `cause.code` of `ECONNREFUSED`). If the login is refused on such a reconnect (the password was changed, say), the client does not try again: every request fails with that `AuthenticationError` until you close the client and connect with the new login, so the server's lockout is not set off. A request longer than 16 MiB, the most the server takes, is refused at once with `LimitError` and nothing is sent.
 
 The password or token is kept out of `util.inspect` and `JSON.stringify` of a client, a model and the settings, which print `[redacted]`.
+
+### The first user
+
+The server's token logs in as an admin on every database, and it is the way to make the first user. That user has to be an admin on `*` (`role: "admin"`, or a grant on `"*"`): a `createUser` with a database-scoped grant first fails with an `InvalidError`, since there would be nobody left to make the others. So connect with the token, make the admin, then the users with their own grants:
+
+```ts
+// the token is FERRITE_TOKEN on the server
+const root = await connect("ferrite://127.0.0.1", { token: process.env.FERRITE_TOKEN });
+await root.createUser({ user: "boss", password: "a long password", role: "admin" }); // the same as grants: [{ db: "*", role: "admin" }]
+await root.createUser({ user: "shop", password: "another long one", grants: [{ db: "shop", role: "readWrite" }] });
+await root.close();
+
+// SCRAM: the password stays on your side
+const client = await connect("ferrite://shop:another%20long%20one@127.0.0.1/shop");
+```
+
+Once there has been a user, every new connection has to log in, with the token or as a user, even if all the users are dropped again, and the last admin on `*` can't be removed. The password of `createUser` does cross the connection, so use `tls=true` for it.
 
 ### Binary wire
 
@@ -100,6 +118,10 @@ It helps with big batches and big replies, where there is no text to build or pa
 ## Schemas
 
 A schema is an object of `t` fields. `model(name, shape)` makes the schema for you, and `_id` (an `ObjectId`) is added.
+
+`JSON.stringify` writes an `ObjectId` as its 24-character hex string, so a document can go straight into a response body (`c.json(doc)`). Dates are ISO strings as for any `Date`. What goes to the server is not changed: it is still `{"$oid": ...}` there.
+
+`schema(shape).parse(body)` checks any value against a schema and returns it typed, or throws a `ValidationError` with `issues`. It works as a request-body validator. For a helper that takes any schema or model, the types `Shape`, `Schema<S>`, `Model<S, X>`, `Field`, `Infer` and `Input` are exported.
 
 ```ts
 import { t } from "ferrite-db";
@@ -176,7 +198,7 @@ const page = await User.find({ age: { $gte: 18 }, "address.city": "Leeds" })
 	.limit(10);
 ```
 
-`find()` returns a query that has not been sent. `await` it, or call `toArray()`, to send it. Each call (`sort`, `skip`, `limit`, `select`) gives a new query, so one can be kept and refined in different ways. `first()` gives one document or `null`, and `count()` the number of documents the filter matches, ignoring `skip` and `limit`.
+`find()` returns a query that has not been sent. `await` it, or call `toArray()` (or `exec()`, for Mongoose habits), to send it. It is a full promise-like: it has `then`, `catch` and `finally`, and fits where a `Promise` is expected (`Promise.all`, a function that takes `Promise<unknown>`). Each of them sends the find, so use one per query. Each call (`sort`, `skip`, `limit`, `select`) gives a new query, so one can be kept and refined in different ways. `first()` gives one document or `null`, and `count()` the number of documents the filter matches, ignoring `skip` and `limit`.
 
 A filter, an update or `arrayFilters` that holds `undefined` is refused with a `BadRequestError` that names the path (`filter.age is undefined`), since it would be left out when sent and `{ age: undefined }` would match everything. Use `null` or leave the key out. Documents you `create` or `replaceOne` still drop their `undefined` fields.
 
@@ -188,7 +210,7 @@ await User.find({ name: { $gt: 5 } });            // compile error: a string is 
 await User.find({ $or: [{ age: { $lt: 18 } }, { tags: { $all: ["admin"] } }] }); // fine
 ```
 
-Supported: equality, `$gt`, `$gte`, `$lt`, `$lte`, `$ne`, `$in`, `$nin`, `$exists`, `$not`, `$mod`, `$type`, `$regex`, `$and`, `$or`, `$nor`, and for arrays `$all`, `$size` and `$elemMatch`. `_id` takes an `ObjectId` or its 24-character hex string.
+Supported: equality, `$gt`, `$gte`, `$lt`, `$lte`, `$ne`, `$in`, `$nin`, `$exists`, `$not`, `$mod`, `$type`, `$regex`, `$and`, `$or`, `$nor`, and for arrays `$all`, `$size` and `$elemMatch`. `_id` takes an `ObjectId` or its 24-character hex string. Any other string throws a `BadRequestError` that says which value, so a route can answer 400 for `GET /posts/abc`.
 
 The rest of the read methods:
 
@@ -213,6 +235,27 @@ const slim = await User.find({}).select({ _id: 0, tags: 0 });
 ```
 
 You can't mix keeping and leaving out, except that `_id` can be left out of a list of kept fields. `{ tags: { $slice: 3 } }` limits an array. A nested path (`"address.city": 1`) gives a deep partial of the document type.
+
+### Hidden fields
+
+`.hidden()` on a top-level field keeps it out of what the model reads, so a password hash does not end up in a response by accident:
+
+```ts
+const User = model("users", { email: t.string(), passwordHash: t.string().hidden() });
+
+const ada = await User.create({ email: "ada@example.dev", passwordHash: await hash("pw") });
+ada;                                                           // { _id, email }, and the type has no passwordHash
+await User.find({ passwordHash: stored });                     // filters and sorts still take it
+await User.find({ email }).select({ passwordHash: 1 }).first(); // { _id, passwordHash }: asked for by name
+```
+
+- It is left out of `find`, `findOne`, `findById`, `findOneAndUpdate`, `findOneAndDelete`, the result of `create` and populated documents, in the types too. A read adds `{ passwordHash: 0 }` to the projection it sends, so the server leaves it out and it does not travel. Only `create` strips it on the client, since nothing was read.
+- `select()`, or the `projection` of `findOneAndUpdate`, gives it back when it keeps the field (`{ passwordHash: 1 }`, alone or with others). A projection that only leaves fields out (`{ name: 0 }`) still hides it. `findOne` and `findById` have no projection, so use `find(...).select(...).first()`. In `populate(path, { select })` the types do not let you name a hidden field.
+- Writes take it like any field: it is required in `create` if the schema says so, and `$set`, `$inc` and the rest work. Filters, sorts and indexes on it work. `Input` has it, and `Infer` of a `schema()` has it. `Infer<typeof User>` of a model is what is read, so it does not.
+- Hooks see it: `beforeCreate` can hash the value, and `afterCreate` gets the stored document with it, while the document `create` returns does not.
+- Computed functions never get it, and their `doc` type has no such key, since a read fetches without it.
+- `replaceOne` replaces the whole document, so a required hidden field has to be given again, and a document you read can't go back whole. Use update operators for the other fields.
+- Not hidden: `aggregate`, `distinct`, `model.collection` and the untyped client, which give what is stored. A `.hidden()` on a nested field does nothing.
 
 ## Updates
 
@@ -307,6 +350,7 @@ Things to know:
 - `replaceOne` always sets a new `updatedAt`. It replaces the whole document, so give it the `createdAt` you read (a document from `findOne` has it), or it becomes the time of the replace.
 - Only calls through the model stamp. `Post.collection` and `db.collection()` write what you give them.
 - The shape can't have a field of the same name: `model()` throws.
+- `insertMany` (and `create` with an array) gives every document of one call the same `createdAt` and `updatedAt`. Sorting by `createdAt` alone then ties inside a batch, and `skip`/`limit` paging over the ties is not stable. Add `_id` as a tiebreak: `sort({ createdAt: -1, _id: -1 })`.
 
 ## Hooks
 
@@ -336,6 +380,14 @@ Plain functions in the options of `model()`, typed from the schema, sync or asyn
 - `create` with an array and `insertMany` start the hooks of all documents at once, not one after the other.
 - Only calls through the model run hooks. `User.collection` and `db.collection()` don't, and neither does anything done on the server.
 - `bind()` keeps the hooks.
+- The `after` hooks run even when nothing matched: `afterUpdate` gets `{ count: 0 }` and `afterDelete` gets `{ deleted: 0 }`, also for a `findOneAndUpdate` or `findOneAndDelete` that found nothing. Check the result first if the hook should only act on a change:
+
+```ts
+afterDelete: (result, filter) => {
+	if (result.deleted === 0) return;
+	return audit("users deleted", result.deleted, filter);
+},
+```
 
 ## Computed fields
 
@@ -373,12 +425,17 @@ posts[0].author.name; // author is { _id, name } | null, not an ObjectId
 posts[0].tags;        // ({ _id, label } | null)[]
 await Post.findOne({ title: "Hi" }, { populate: ["author"] });
 await Post.findById(id, { populate: ["author"] });
+
+// only some fields of the referenced model: names to keep, or a projection
+await Post.find().populate("author", { select: ["name", "email"] });   // author is { _id, name, email } | null
+await Post.find().populate("author", { select: { passwordHash: 0 } }); // everything but passwordHash
 ```
 
 `t.objectId().ref(Model)` marks a field (or an array element) as the id of a document of that model. It is stored as a plain ObjectId, and `populate()` replaces the ids in the result by the documents, in the result type too. The other paths keep their types. Populating a path that is not a reference is a type error, and throws a `TypeError` at runtime before anything is sent. Only top-level paths work, and nested populate is not built. `findOneAndUpdate` and `findOneAndDelete` do not populate.
 
 It is done on the client, with one extra `find` with `$in` on the referenced model for each populated path, and the join in memory. The server's `$lookup` could do it in one request, but it gives arrays to unwind, runs below the model so the referenced model's computed fields and decoding would be lost, and would need a pipeline for each path and for each combination with `select()`.
 
+- Without `select` a populated document has every field of the referenced model, a password hash too, so give one in routes that send it out. `_id` is always kept (a projection can't leave it out, the join needs it). With `select` the referenced model's computed fields are left out, as with `select()` on a query. `select` goes with `.populate(path, { select })`, one path at a time: `findOne` and `findById` take only paths in `populate`, so use `find(...).populate(...).first()` there. A path populated twice uses the last `select`. To keep a field of the referenced model out, mark it [`.hidden()`](#hidden-fields).
 - A missing document gives `null`, and in an array every element does, so the places stay the same. An absent or `null` field is left as it is, and a path with no ids sends no request.
 - The referenced model is read through its own model, so its computed fields are in the populated documents. It uses its own database: the default client, or the `db` it was made with. If it has none you get a `NotConnectedError` that names the path and the model. `bind()` on the model that populates does not change this.
 - Computed fields of the model that populates are worked out from the stored document, so they see the ids, never the populated documents (the types of the functions say `ObjectId` as well). They are in the populated result as always.
@@ -462,15 +519,15 @@ Every error from the package is a `FerriteError` with a string `code`.
 | `DuplicateKeyError` | `duplicate_key`, `duplicate` | a unique index or an `_id` is taken |
 | `UnauthorizedError` | `unauthorized` | not logged in, or the role is too low |
 | `AuthenticationError` | `unauthorized` | the login failed (a subclass of the above) |
-| `BadRequestError` | `bad_request` | the request was malformed |
+| `BadRequestError` | `bad_request` | the request was malformed, or a string is not an ObjectId (`findById("abc")`, `{ _id: "abc" }`, `new ObjectId("abc")`) |
 | `InvalidError` | `invalid` | well formed but cannot be done |
 | `LimitError` | `limit` | too large, too deep, too many connections, or a locked-out address |
 | `StorageError` | `storage` | the server's disk or log |
 | `NotConnectedError` | `not_connected` | a model was used before `connect()` and has no `db` |
 | `ConfigError` | `config` | a bad connection string or option |
-| `ConnectionError` | `connection` | could not connect |
+| `ConnectionError` | `connection` | could not connect: refused, reset, no route, a host that does not resolve, or `connectTimeout`. The socket error is the `cause` (`cause.code` is `ECONNREFUSED` and so on) |
 | `ConnectionLostError` | `connection_lost` | the connection went while a request was in flight: a write may have happened |
-| `TlsError` | `tls` | the TLS handshake or certificate failed |
+| `TlsError` | `tls` | the TLS handshake or certificate failed. A refused or unreachable server is a `ConnectionError`, also with `tls=true` |
 | `TimeoutError` | `timeout` | `timeout` ran out |
 | `ProtocolError` | `protocol` | the server sent something the client could not read |
 

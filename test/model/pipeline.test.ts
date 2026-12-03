@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Float, ObjectId, schema, t } from "../../src/index.js";
+import { BadRequestError, Float, ObjectId, schema, t } from "../../src/index.js";
 import { encodeFilter, encodePipeline } from "../../src/model/typed.js";
 import { plain } from "../../src/model/aggregate.js";
 
@@ -73,7 +73,7 @@ describe("encodeFilter and _id", () => {
 		});
 	});
 
-	it("throws a TypeError for a string that is not an ObjectId", () => {
-		expect(() => encodeFilter(s, { _id: "abc" })).toThrow(TypeError);
+	it("throws a BadRequestError for a string that is not an ObjectId", () => {
+		expect(() => encodeFilter(s, { _id: "abc" })).toThrow(BadRequestError);
 	});
 });

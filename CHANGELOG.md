@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- `.hidden()` on a top-level field (`passwordHash: t.string().hidden()`) leaves it out of every read of the model (`find`, `findOne`, `findById`, `findOneAnd*`, the result of `create`, populated documents) and out of the read type. The request carries `{ field: 0 }`, so the server does not send it. `select()` or the `projection` of `findOneAndUpdate` gives it back when it keeps the field. Writes, filters, sorts and hooks still see it, `Infer` of a `schema()` and `Input` keep it, and computed functions never get it. `Field` has a sixth type parameter (`Hid`, default `boolean`, so a `Field<unknown, unknown, boolean, boolean, unknown>` constraint still takes a hidden field) and `AnyField` takes any. `aggregate`, `distinct`, `model.collection` and the untyped client are not filtered.
+- `ModelQuery` and the client `Query` are full promise-likes: they have `catch`, `finally`, `exec()` and a `Symbol.toStringTag`, and are assignable to `Promise<T[]>`. Each one still sends the find once.
+- The README says the first user must be an admin on `*` and how to make it with the token, that `insertMany` gives one call the same timestamps (page with `_id` as a tiebreak), and that `after` hooks run when nothing matched.
+- A refused connection, a reset, a host that does not resolve and the other socket errors before the TLS handshake are a `ConnectionError` (code `connection`, the socket error as `cause`) also with `tls=true`. `TlsError` is only for the handshake and the certificate.
+- `timeout` now defaults to 30000 ms (it was 0, so a request on a connection whose peer vanished waited for the OS). 0 still means no limit. A request that timed out no longer keeps the process alive, and a connection that only has timed out requests left is dropped when it has been idle for `idleTimeout`. New `keepAlive` option (default 10000 ms, 0 is off) turns on TCP keepalive on every socket.
+- `populate(path, { select })` cuts down the fields of the referenced model, as a list of names or a projection, and the result type follows. Without it every field of the referenced model is returned, except its `hidden()` ones.
+- A string that is not an ObjectId (`findById("abc")`, `{ _id: "abc" }`, `new ObjectId("abc")`) throws a `BadRequestError` (code `bad_request`) that names the value, where it threw a `TypeError`. Code that caught the `TypeError` has to catch the new error.
+- `ObjectId.toJSON()` returns the 24-character hex string, so `JSON.stringify` and `c.json(doc)` give hex strings, as with Mongoose. It used to give `{ "$oid": ... }`. The encoding sent to the server is unchanged, and so is how `Date` and the ESM/CommonJS brand work. Code that read `$oid` out of `JSON.stringify` output has to change.
+- `UserInfo` has `role?` for users made with `role`. `Populated`, `Refs` and `PopulatePath` are exported, and generic helpers over `Shape`, `Schema`, `Model` and `Field` are covered by a type test.
+
 ## 0.3.0
 
 - The binary wire: `format=binary` in the connection string or options now works, with the same values, pooling, pipelining, TLS and login as JSON lines. JSON lines stays the default. A string with a lone surrogate is refused with a `BadRequestError`, as the server does for JSON.

@@ -10,7 +10,14 @@ import {
 	type Infer,
 	type Input,
 	type IndexPlan,
+	type Field,
+	type Hooks,
+	type Model,
 	type ModelQuery,
+	type Populated,
+	type Refs,
+	type Schema,
+	type Shape,
 	type UpdateResult,
 } from "../../src/index.js";
 
@@ -523,6 +530,27 @@ describe("populate", () => {
 			expectTypeOf(first!).toEqualTypeOf<{ _id: ObjectId; author: Person | null }>();
 			expectTypeOf(Post.find().populate("author")).toExtend<ModelQuery<unknown, unknown, unknown, "author">>();
 
+			const Account = model("accounts_t", { name: t.string(), email: t.string(), passwordHash: t.string() });
+			const Note = model("notes_t", { text: t.string(), author: t.objectId().ref(Account), others: t.array(t.objectId().ref(Account)) });
+			const [listed] = await Note.find().populate("author", { select: ["name", "email"] });
+			expectTypeOf(listed!).toEqualTypeOf<{
+				_id: ObjectId;
+				text: string;
+				author: { _id: ObjectId; name: string; email: string } | null;
+				others: ObjectId[];
+			}>();
+			const [dropped] = await Note.find().populate("others", { select: { passwordHash: 0 } });
+			expectTypeOf(dropped!.others).toEqualTypeOf<({ _id: ObjectId; name: string; email: string } | null)[]>();
+			const [kept] = await Note.find().populate("author", { select: { name: 1 } }).select({ author: 1 });
+			expectTypeOf(kept!).toEqualTypeOf<{ _id: ObjectId; author: { _id: ObjectId; name: string } | null }>();
+			// @ts-expect-error
+			Note.find().populate("author", { select: ["nope"] });
+			// @ts-expect-error
+			Note.find().populate("text", { select: ["name"] });
+			// @ts-expect-error
+			Note.find().populate("author", { select: { nope: 1 } });
+			expectTypeOf((await Note.find().populate("author", { select: ["name"] }).populate("others"))[0]!.others).toEqualTypeOf<({ _id: ObjectId; name: string; email: string; passwordHash: string } | null)[]>();
+
 			// @ts-expect-error
 			Post.find().populate("title");
 			// @ts-expect-error
@@ -545,6 +573,93 @@ describe("populate", () => {
 			expectTypeOf(await Plain.find()).toEqualTypeOf<{ _id: ObjectId; name: string }[]>();
 			// @ts-expect-error
 			Plain.find().populate("name");
+		};
+		expectTypeOf(check).toBeFunction();
+	});
+});
+
+describe("hidden fields", () => {
+	it("are written and filtered, and not read unless select names them", () => {
+		const check = async () => {
+			const shape = { name: t.string(), passwordHash: t.string().hidden(), note: t.string().optional().hidden(), tags: t.array(t.string()) };
+			const Account = model("accounts_t", shape, {
+				hooks: {
+					beforeCreate: (doc) => {
+						expectTypeOf(doc.passwordHash).toEqualTypeOf<string>();
+						return doc;
+					},
+					afterCreate: (doc) => {
+						expectTypeOf(doc.passwordHash).toEqualTypeOf<string>();
+					},
+				},
+				computed: {
+					label: (doc) => {
+						expectTypeOf(doc).toEqualTypeOf<{ _id: ObjectId; name: string; tags: string[] }>();
+						// @ts-expect-error not given to computed
+						doc.passwordHash;
+						return doc.name;
+					},
+				},
+			});
+			type Read = { _id: ObjectId; name: string; tags: string[]; label: string };
+			expectTypeOf<Infer<typeof Account>>().toEqualTypeOf<Read>();
+			expectTypeOf<Infer<ReturnType<typeof schema<typeof shape>>>>().toEqualTypeOf<{ _id: ObjectId; name: string; passwordHash: string; note?: string; tags: string[] }>();
+			expectTypeOf<Input<typeof Account>>().toEqualTypeOf<{ _id?: ObjectId; name: string; passwordHash: string; note?: string; tags: string[] }>();
+
+			expectTypeOf(await Account.create({ name: "a", passwordHash: "h", tags: [] })).toEqualTypeOf<Read>();
+			expectTypeOf(await Account.create([{ name: "a", passwordHash: "h", tags: [] }])).toEqualTypeOf<Read[]>();
+			expectTypeOf(await Account.find()).toEqualTypeOf<Read[]>();
+			expectTypeOf(await Account.findOne()).toEqualTypeOf<Read | null>();
+			expectTypeOf(await Account.findById("x")).toEqualTypeOf<Read | null>();
+			expectTypeOf(await Account.findOneAndUpdate({}, { $set: { passwordHash: "h" } })).toEqualTypeOf<Read | null>();
+			expectTypeOf(await Account.findOneAndDelete({})).toEqualTypeOf<Read | null>();
+
+			// @ts-expect-error
+			(await Account.find())[0]!.passwordHash;
+			await Account.find({ passwordHash: "h" }).sort({ passwordHash: 1 });
+			await Account.updateOne({}, { $set: { passwordHash: "h" } });
+			// @ts-expect-error
+			await Account.create({ name: "a", tags: [] });
+
+			expectTypeOf(await Account.find().select({ name: 1 })).toEqualTypeOf<{ _id: ObjectId; name: string }[]>();
+			expectTypeOf(await Account.find().select({ name: 0 })).toEqualTypeOf<{ _id: ObjectId; tags: string[] }[]>();
+			expectTypeOf(await Account.find().select({ passwordHash: 1 })).toEqualTypeOf<{ _id: ObjectId; passwordHash: string }[]>();
+			expectTypeOf(await Account.find().select({ passwordHash: 1, name: 1, _id: 0 })).toEqualTypeOf<{ name: string; passwordHash: string }[]>();
+			expectTypeOf(await Account.find().select({ note: 1 })).toEqualTypeOf<{ _id: ObjectId; note?: string }[]>();
+			expectTypeOf(await Account.find().select({ tags: { $slice: 1 } })).toEqualTypeOf<{ _id: ObjectId; name: string; tags: string[] }[]>();
+			expectTypeOf(await Account.findOneAndUpdate({}, { $set: { name: "a" } }, { projection: { passwordHash: 1 } })).toEqualTypeOf<{ _id: ObjectId; passwordHash: string } | null>();
+			expectTypeOf(await Account.findOneAndUpdate({}, { $set: { name: "a" } }, { projection: { name: 0 } })).toEqualTypeOf<{ _id: ObjectId; tags: string[] } | null>();
+		};
+		expectTypeOf(check).toBeFunction();
+	});
+
+	it("are left out of a populated document", () => {
+		const check = async () => {
+			const Author = model("authors_h", { name: t.string(), token: t.string().hidden() });
+			const Post = model("posts_h", { author: t.objectId().ref(Author) });
+			const [post] = await Post.find().populate("author");
+			expectTypeOf(post!.author).toEqualTypeOf<{ _id: ObjectId; name: string } | null>();
+		};
+		expectTypeOf(check).toBeFunction();
+	});
+});
+
+describe("helpers that are generic over schemas and models", () => {
+	it("can name Shape, Field, Schema, Model and Hooks", () => {
+		const check = async () => {
+			const parseBody = <S extends Shape>(s: Schema<S>, body: unknown) => s.parse(body);
+			const first = <S extends Shape, X extends object>(m: Model<S, X>) => m.find().first();
+			const fieldOut = <F extends Field<unknown, unknown, boolean, boolean, unknown>>(f: F): F["~out"] => f as never;
+			const withHooks = <S extends Shape>(hooks: Hooks<S>) => hooks;
+			const parsed = parseBody(schema({ a: t.string(), b: t.int().optional() }), {});
+			expectTypeOf(parsed).toHaveProperty("a").toEqualTypeOf<string>();
+			expectTypeOf(parsed).toHaveProperty("b").toEqualTypeOf<number | undefined>();
+			expectTypeOf(await first(User)).toEqualTypeOf<User | null>();
+			expectTypeOf(fieldOut(t.string())).toEqualTypeOf<string>();
+			expectTypeOf(fieldOut(t.string().hidden())).toEqualTypeOf<string>();
+			expectTypeOf(withHooks<{ a: Field<string> }>({})).toEqualTypeOf<Hooks<{ a: Field<string> }>>();
+			expectTypeOf<Populated<{ a: ObjectId }, "a", { a: { x: 1 } }>>().toEqualTypeOf<{ a: { x: 1 } | null }>();
+			expectTypeOf<Refs<{}>>().toEqualTypeOf<{}>();
 		};
 		expectTypeOf(check).toBeFunction();
 	});

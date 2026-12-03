@@ -143,6 +143,43 @@ describe("populate", () => {
 		expect(d[0]).not.toHaveProperty("seen");
 	});
 
+	it("limits the fields of the referenced model with select, as a list or a projection", async () => {
+		const Account = model("pop_accounts", { name: t.string(), email: t.string(), passwordHash: t.string() }, { computed: { shout: (a) => a.name.toUpperCase() } });
+		const Note = model("pop_notes", { text: t.string(), author: t.objectId().ref(Account), others: t.array(t.objectId().ref(Account)) });
+		await Promise.all([Account.drop(), Note.drop()]);
+		const [ada, bob] = await Account.create([
+			{ name: "Ada", email: "a@x.dev", passwordHash: "secret1" },
+			{ name: "Bob", email: "b@x.dev", passwordHash: "secret2" },
+		]);
+		await Note.create({ text: "hi", author: ada!._id, others: [bob!._id, ada!._id] });
+
+		const [listed] = await Note.find().populate("author", { select: ["name", "email"] });
+		expect(listed!.author).toEqual({ _id: ada!._id, name: "Ada", email: "a@x.dev" });
+		const [hidden] = await Note.find().populate("author", { select: { passwordHash: 0 } });
+		expect(hidden!.author).toEqual({ _id: ada!._id, name: "Ada", email: "a@x.dev" });
+		const [kept] = await Note.find().populate("author", { select: { name: 1 } });
+		expect(kept!.author).toEqual({ _id: ada!._id, name: "Ada" });
+		const [many] = await Note.find().populate("others", { select: ["name"] }).populate("author");
+		expect(many!.others).toEqual([{ _id: bob!._id, name: "Bob" }, { _id: ada!._id, name: "Ada" }]);
+		expect(many!.author).toHaveProperty("passwordHash", "secret1");
+		expect(many!.author).toHaveProperty("shout", "ADA");
+
+		const spy = vi.spyOn(Account, "find");
+		await Note.find().populate("author", { select: ["name"] });
+		expect(spy).toHaveBeenCalledTimes(1);
+		spy.mockRestore();
+		const [last] = await Note.find().populate("author").populate("author", { select: ["name"] });
+		expect(last!.author).toEqual({ _id: ada!._id, name: "Ada" });
+		const [later] = await Note.find().populate("author", { select: ["name"] }).select({ author: 1, text: 1 });
+		expect(later).toEqual({ _id: expect.any(ObjectId), text: "hi", author: { _id: ada!._id, name: "Ada" } });
+		await Promise.all([Account.drop(), Note.drop()]);
+	});
+
+	it("refuses a select that leaves out _id, since the join needs it", async () => {
+		await seed();
+		await expect(Post.find().populate("author", { select: { _id: 0, name: 1 } }).toArray()).rejects.toThrow(/populate author: .*_id/);
+	});
+
 	it("works with sort, skip, limit and count", async () => {
 		await seed();
 		const query = Post.find().sort({ title: -1 }).skip(1).limit(1).populate("author");

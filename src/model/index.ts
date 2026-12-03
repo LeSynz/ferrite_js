@@ -11,5 +11,5 @@ export {
 	type TimestampOptions,
 	type WriteOptions,
 } from "./model.js";
-export { ModelQuery } from "./query.js";
+export { ModelQuery, type Populated, type PopulatePath, type Refs } from "./query.js";
 export * from "./typed.js";

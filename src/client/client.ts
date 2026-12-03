@@ -26,6 +26,8 @@ export interface UserSpec {
 export interface UserInfo {
 	name: string;
 	grants: Grant[];
+	// only for a user made with `role`
+	role?: Role;
 }
 
 export class Client {

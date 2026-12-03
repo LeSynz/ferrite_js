@@ -105,3 +105,38 @@ describe("the brand of ObjectId and Float", () => {
 		expect(serialize({ f: lookfloat })).toBe('{"f":2.0}');
 	});
 });
+
+describe("a bad id", () => {
+	test("is a BadRequestError that names the value and what was expected", () => {
+		const error = (() => {
+			try {
+				return new ObjectId("zzz");
+			} catch (e) {
+				return e;
+			}
+		})() as BadRequestError;
+		expect(error).toBeInstanceOf(BadRequestError);
+		expect(error.code).toBe("bad_request");
+		expect(isFerriteError(error)).toBe(true);
+		expect(error.message).toBe('not an ObjectId: "zzz", expected 24 hex characters');
+		expect(() => new ObjectId("0123456789abcdef0123456")).toThrow(BadRequestError);
+		expect(() => new ObjectId(5 as unknown as string)).toThrow(/not an ObjectId: 5/);
+	});
+});
+
+describe("ObjectId in JSON", () => {
+	const id = new ObjectId("0123456789ABCDEF01234567");
+
+	test("JSON.stringify gives the hex string, and Date is as it was", () => {
+		const at = new Date(1700000000000);
+		expect(JSON.stringify({ _id: id, ids: [id], at })).toBe('{"_id":"0123456789abcdef01234567","ids":["0123456789abcdef01234567"],"at":"2023-11-14T22:13:20.000Z"}');
+		expect(id.toJSON()).toBe("0123456789abcdef01234567");
+	});
+
+	test("the wire still has the $oid form, and a value of another copy is still known", () => {
+		expect(serialize({ _id: id })).toBe('{"_id":{"$oid":"0123456789abcdef01234567"}}');
+		expect(serialize({ at: new Date(5) })).toBe('{"at":{"$date":5}}');
+		const lookalike = Object.create(null, { hex: { value: id.hex }, [Symbol.for("ferrite-db.ObjectId")]: { value: true } });
+		expect(serialize({ _id: lookalike })).toBe('{"_id":{"$oid":"0123456789abcdef01234567"}}');
+	});
+});

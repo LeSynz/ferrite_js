@@ -27,6 +27,8 @@ export interface ConnectOptions {
 	connectTimeout?: number | undefined;
 	// per request, from the call to the reply
 	timeout?: number | undefined;
+	// TCP keepalive: probes start after a connection was quiet this long, so a peer that vanished is noticed
+	keepAlive?: number | undefined;
 	// a connection with nothing to do for this long is closed (the server drops one after 60 s)
 	idleTimeout?: number | undefined;
 	// floats come back as Float instances, so that an update of a read value keeps Int and Float apart
@@ -69,6 +71,7 @@ export interface Settings {
 	pipeline: number;
 	connectTimeout: number;
 	timeout: number;
+	keepAlive: number;
 	idleTimeout: number;
 	tagFloats: boolean;
 	maxLine: number;
@@ -121,7 +124,8 @@ export function resolveOptions(uriOrOptions: string | ConnectOptions, extra?: Co
 		poolSize: count("poolSize", o.poolSize, 4, 1, 256),
 		pipeline: count("pipeline", o.pipeline, 8, 1, 1024),
 		connectTimeout: count("connectTimeout", o.connectTimeout, 10_000, 0),
-		timeout: count("timeout", o.timeout, 0, 0),
+		timeout: count("timeout", o.timeout, 30_000, 0),
+		keepAlive: count("keepAlive", o.keepAlive, 10_000, 0),
 		idleTimeout: count("idleTimeout", o.idleTimeout, 30_000, 0),
 		tagFloats: o.tagFloats ?? false,
 		maxLine: count("maxLine", o.maxLine, 128 << 20, 1),

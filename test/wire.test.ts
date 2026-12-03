@@ -1,5 +1,5 @@
-import type net from "node:net";
-import { afterEach, describe, expect, test } from "vitest";
+import net from "node:net";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	ConnectionError,
 	ConnectionLostError,
@@ -122,6 +122,50 @@ describe("replies", () => {
 		// the connection was dropped, and the next request opens a new one
 		expect((await client.command({ cmd: "x" })).count).toBe(1);
 		expect(fake!.sockets.size).toBeLessThanOrEqual(2);
+	});
+});
+
+describe("the defaults for a peer that goes quiet", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	test("a request with no reply fails with a TimeoutError after 30 s", async () => {
+		const port = await start(() => undefined);
+		client = await connect({ port, poolSize: 1 });
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const pending = client.command({ cmd: "x" }).catch((e) => e);
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(fake!.sockets.size).toBe(1);
+		await vi.advanceTimersByTimeAsync(1);
+		const error = await pending;
+		expect(error).toBeInstanceOf(TimeoutError);
+		expect(error.message).toMatch(/30000 ms/);
+	});
+
+	test("timeout: 0 still waits", async () => {
+		const port = await start(() => undefined);
+		client = await connect({ port, poolSize: 1, timeout: 0 });
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const state = { done: false };
+		client.command({ cmd: "x" }).catch(() => undefined).finally(() => (state.done = true));
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		expect(state.done).toBe(false);
+		vi.useRealTimers();
+		await fake!.stop();
+		fake = undefined;
+	});
+
+	test("keepalive is on for every socket, and keepAlive: 0 leaves it off", async () => {
+		const spy = vi.spyOn(net.Socket.prototype, "setKeepAlive");
+		const port = await start(() => undefined);
+		const on = await connect({ port });
+		expect(spy).toHaveBeenCalledWith(true, 10_000);
+		await on.close();
+		spy.mockClear();
+		client = await connect({ port, keepAlive: 0 });
+		expect(spy).not.toHaveBeenCalled();
 	});
 });
 

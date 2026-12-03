@@ -1,3 +1,5 @@
+import { BadRequestError } from "./errors.js";
+
 // Value classes shared by the client and the models. JS has one number type and ferrite has Int (i64)
 // and Float (f64), so a whole-number float needs a marker or it would be written as an Int.
 //
@@ -23,7 +25,7 @@ export class ObjectId {
 
 	constructor(hex: string) {
 		if (!/^[0-9a-f]{24}$/i.test(hex)) {
-			throw new TypeError(`not an ObjectId: ${hex}`);
+			throw new BadRequestError("bad_request", `not an ObjectId: ${typeof hex === "string" ? JSON.stringify(hex) : String(hex)}, expected 24 hex characters`);
 		}
 		this.hex = hex.toLowerCase();
 	}
@@ -32,8 +34,9 @@ export class ObjectId {
 		return this.hex;
 	}
 
-	toJSON(): { $oid: string } {
-		return { $oid: this.hex };
+	// for JSON.stringify and the HTTP layers on top of it: the wire form is written by the codec
+	toJSON(): string {
+		return this.hex;
 	}
 
 	equals(other: unknown): boolean {

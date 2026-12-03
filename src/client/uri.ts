@@ -93,6 +93,7 @@ export function parseUri(text: string): ConnectOptions {
 			case "pipeline":
 			case "connectTimeout":
 			case "timeout":
+			case "keepAlive":
 			case "idleTimeout":
 				options[key] = whole(key, value);
 				break;

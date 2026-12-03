@@ -19,7 +19,7 @@ export interface FindRequest {
 }
 
 // A find that has not been sent. Awaiting it, or toArray(), sends it, and each one sends it again.
-export class Query<T> implements PromiseLike<T[]> {
+export class Query<T> implements Promise<T[]> {
 	private request: FindRequest;
 
 	constructor(
@@ -71,5 +71,21 @@ export class Query<T> implements PromiseLike<T[]> {
 		onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
 	): Promise<A | B> {
 		return this.toArray().then(onfulfilled, onrejected);
+	}
+
+	catch<B = never>(onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<T[] | B> {
+		return this.then(undefined, onrejected);
+	}
+
+	finally(onfinally?: (() => void) | null): Promise<T[]> {
+		return this.then().finally(onfinally);
+	}
+
+	exec(): Promise<T[]> {
+		return this.toArray();
+	}
+
+	get [Symbol.toStringTag](): string {
+		return "Query";
 	}
 }

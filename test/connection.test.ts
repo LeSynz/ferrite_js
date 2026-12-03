@@ -1,6 +1,7 @@
+import { createServer, type AddressInfo } from "node:net";
 import type net from "node:net";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { connect, ConnectionError, ConnectionLostError, LimitError, ObjectId, TimeoutError, type Client } from "../src/index.js";
+import { connect, ConnectionError, ConnectionLostError, LimitError, ObjectId, TimeoutError, TlsError, type Client } from "../src/index.js";
 import { FakeServer } from "./helpers/fake.js";
 import { Proxy } from "./helpers/proxy.js";
 import { TestServer } from "./helpers/server.js";
@@ -211,6 +212,43 @@ describe("a server that dies", () => {
 	});
 });
 
+describe("a connection that fails before TLS", () => {
+	test("is a ConnectionError with its cause, also when tls=true", async () => {
+		const own = await TestServer.start();
+		await own.stop();
+		for (const tls of ["", "&tls=true"]) {
+			const error = await connect(`ferrite://127.0.0.1:${own.port}/x?connectTimeout=2000${tls}`).catch((e) => e);
+			expect(error).toBeInstanceOf(ConnectionError);
+			expect(error).not.toBeInstanceOf(TlsError);
+			expect(error.code).toBe("connection");
+			expect(error.cause.code).toBe("ECONNREFUSED");
+			expect(error.message).toMatch(/ECONNREFUSED/);
+		}
+	});
+
+	test("a host that does not resolve is one too", async () => {
+		for (const tls of ["", "&tls=true"]) {
+			const error = await connect(`ferrite://no-such-host.invalid/x?connectTimeout=5000${tls}`).catch((e) => e);
+			expect(error).toBeInstanceOf(ConnectionError);
+			expect(error).not.toBeInstanceOf(TlsError);
+			expect(error.cause.code).toMatch(/ENOTFOUND|EAI_AGAIN/);
+		}
+	});
+
+	test("a reset on a plain connection is a ConnectionError, one in the handshake a TlsError", async () => {
+		const refuse = createServer((socket) => socket.once("data", () => socket.resetAndDestroy()));
+		await new Promise<void>((resolve) => refuse.listen(0, "127.0.0.1", resolve));
+		const { port } = refuse.address() as AddressInfo;
+		const plain = await connect(`ferrite://127.0.0.1:${port}/x`).catch((e) => e);
+		expect(plain).toBeInstanceOf(ConnectionError);
+		expect(plain).not.toBeInstanceOf(TlsError);
+		expect(plain.cause.cause.code).toBe("ECONNRESET");
+		const secure = await connect(`ferrite://127.0.0.1:${port}/x?tls=true`).catch((e) => e);
+		expect(secure).toBeInstanceOf(TlsError);
+		await new Promise((resolve) => refuse.close(resolve));
+	});
+});
+
 describe("a request that times out", () => {
 	test("fails alone: the request in front of it and the connection survive", async () => {
 		const proxy = await Proxy.start(server.port);
@@ -257,6 +295,35 @@ describe("a request that times out", () => {
 		const port = await fake.start();
 		const client = await connect(`ferrite://127.0.0.1:${port}?poolSize=1`);
 		await expect(client.command({ cmd: "x" }, { timeout: 10 })).rejects.toBeInstanceOf(TimeoutError);
+		await client.close();
+		await fake.stop();
+	});
+
+	test("a connection with only timed out requests left does not hold the process open", async () => {
+		const fake = new FakeServer((line, socket) => {
+			if (JSON.parse(line).answer) socket.write('{"ok":true}\n');
+		});
+		const port = await fake.start();
+		const client = await connect(`ferrite://127.0.0.1:${port}?poolSize=1`);
+		await client.command({ cmd: "x", answer: true });
+		await sleep(20);
+		const idle = process.getActiveResourcesInfo().filter((name) => name === "TCPSocketWrap").length;
+		await expect(client.command({ cmd: "x" }, { timeout: 10 })).rejects.toBeInstanceOf(TimeoutError);
+		expect(process.getActiveResourcesInfo().filter((name) => name === "TCPSocketWrap").length).toBe(idle);
+		await client.close();
+		await fake.stop();
+	});
+
+	test("a connection that only has timed out requests is dropped once idle, and replaced", async () => {
+		const fake = new FakeServer((line, socket) => {
+			if (JSON.parse(line).answer) socket.write('{"ok":true}\n');
+		});
+		const port = await fake.start();
+		const client = await connect(`ferrite://127.0.0.1:${port}?poolSize=1&idleTimeout=40`);
+		await expect(client.command({ cmd: "x" }, { timeout: 10 })).rejects.toBeInstanceOf(TimeoutError);
+		await sleep(120);
+		expect((client as any).pool.connections.size).toBe(0);
+		await client.command({ cmd: "x", answer: true });
 		await client.close();
 		await fake.stop();
 	});

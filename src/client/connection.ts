@@ -49,6 +49,8 @@ export class Connection {
 	private need = 0;
 	private idleTimer: NodeJS.Timeout | undefined;
 	private socketError: Error | undefined;
+	// the TCP connection is up, so a failure after it can be the TLS handshake's
+	private reached = false;
 	private expired = false;
 	private drained: (() => void) | undefined;
 	private closed: (() => void) | undefined;
@@ -110,7 +112,7 @@ export class Connection {
 		this.abandoned++;
 		job.reject(error);
 		if (this.pending.length === this.abandoned) {
-			this.drained?.();
+			this.rest();
 		}
 	}
 
@@ -162,6 +164,12 @@ export class Connection {
 		}
 		this.socket = socket;
 		socket.setNoDelay(true);
+		if (this.settings.keepAlive > 0) {
+			socket.setKeepAlive(true, this.settings.keepAlive);
+		}
+		socket.once("connect", () => {
+			this.reached = true;
+		});
 		socket.on("data", (chunk: Buffer) => this.onData(chunk));
 		socket.on("error", (error) => {
 			this.socketError = error;
@@ -208,8 +216,10 @@ export class Connection {
 		if (this.expired) {
 			return new ConnectionError(`could not connect to ${where} within ${this.settings.connectTimeout} ms`);
 		}
-		if (secure) {
-			const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+		const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? "";
+		// a socket error (refused, no route, a name that does not resolve) is not the handshake's
+		const plain = /^E(?!RR_)[A-Z_]+$/.test(code) && code !== "ECONNRESET";
+		if (secure && this.reached && !plain) {
 			if (cause === undefined || code === "ECONNRESET" || /disconnected before secure TLS|wrong version number/.test(cause.message)) {
 				return new TlsError(
 					`the server at ${where} did not answer the TLS handshake, it may not use TLS (try without tls=true)`,
@@ -218,7 +228,7 @@ export class Connection {
 			}
 			return new TlsError(`TLS to ${where} failed: ${cause.message}`, { cause });
 		}
-		return new ConnectionError(`can't connect to ${where}: ${cause?.message ?? "the connection closed"}`, { cause });
+		return new ConnectionError(`can't connect to ${where}: ${cause?.message || code || "the connection closed"}`, { cause });
 	}
 
 	private async login(): Promise<void> {
@@ -380,6 +390,11 @@ export class Connection {
 		this.socket!.unref();
 		if (this.settings.idleTimeout > 0) {
 			this.idleTimer = setTimeout(() => {
+				// only requests that timed out are left, and a peer that never answered may not answer a FIN either
+				if (this.pending.length > 0) {
+					this.die(new ConnectionLostError(`lost the connection to ${this.settings.host}:${this.settings.port}: it did not answer`));
+					return;
+				}
 				this.closing = true;
 				this.socket?.end();
 			}, this.settings.idleTimeout);

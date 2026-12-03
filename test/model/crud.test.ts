@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { connect, Float, model, ObjectId, t, ValidationError, type Client } from "../../src/index.js";
+import { BadRequestError, connect, Float, model, ObjectId, t, ValidationError, type Client } from "../../src/index.js";
 import { TestServer } from "../helpers/server.js";
 import { users } from "./fixtures.js";
 
@@ -119,7 +119,8 @@ describe("a model against the server", () => {
 		expect(await User.count({ _id: { $in: [a!._id.hex, b!._id] } })).toBe(2);
 		expect(await User.count({ $or: [{ _id: { $ne: a!._id.hex } }, { name: "none" }] })).toBe(await User.count() - 1);
 		expect(await User.findById("0123456789abcdef01234567")).toBeNull();
-		await expect(User.findById("nope")).rejects.toBeInstanceOf(TypeError);
+		await expect(User.findById("nope")).rejects.toBeInstanceOf(BadRequestError);
+		expect(() => User.find({ _id: "nope" })).toThrow(BadRequestError);
 		expect(await User.updateOne({ _id: b!._id.hex }, { $set: { age: 5 } })).toEqual({ count: 1 });
 	});
 

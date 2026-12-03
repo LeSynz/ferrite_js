@@ -1,4 +1,5 @@
 import { ValidationError, type Issue } from "./errors.js";
+import type { AnyField } from "./types.js";
 
 export interface ParseOptions {
 	// false strips unknown fields instead of reporting them
@@ -64,7 +65,7 @@ export function expected(what: string, value: unknown): string {
 export interface RefTarget<D = unknown> {
 	readonly name: string;
 	readonly "~out": D;
-	find(filter: any): PromiseLike<unknown[]>;
+	find(filter: any): PromiseLike<unknown[]> & { select(projection: any): PromiseLike<unknown[]> };
 }
 
 export abstract class Field<
@@ -73,6 +74,7 @@ export abstract class Field<
 	Opt extends boolean = false,
 	Def extends boolean = false,
 	Ref = unknown,
+	Hid extends boolean = boolean,
 > {
 	declare readonly "~out": Out;
 	declare readonly "~in": In;
@@ -80,6 +82,8 @@ export abstract class Field<
 	declare readonly "~def": Def;
 	// the doc a ref points at, unknown for non-ref fields
 	declare readonly "~ref": Ref;
+	// left out of what a model reads
+	declare readonly "~hidden": Hid;
 
 	abstract readonly kind: FieldKind;
 
@@ -87,21 +91,27 @@ export abstract class Field<
 	private isNullable = false;
 	private isUnique = false;
 	private isIndexed = false;
+	private isHidden = false;
 	private fallback: (() => unknown) | undefined = undefined;
 	private rules: readonly Rule[] = [];
 
-	optional(): Field<Out, In, true, Def, Ref> {
-		return this.with({ isOptional: true }) as unknown as Field<Out, In, true, Def, Ref>;
+	optional(): Field<Out, In, true, Def, Ref, Hid> {
+		return this.with({ isOptional: true }) as unknown as Field<Out, In, true, Def, Ref, Hid>;
 	}
 
-	nullable(): Field<Out | null, In | null, Opt, Def, Ref> {
-		return this.with({ isNullable: true }) as unknown as Field<Out | null, In | null, Opt, Def, Ref>;
+	nullable(): Field<Out | null, In | null, Opt, Def, Ref, Hid> {
+		return this.with({ isNullable: true }) as unknown as Field<Out | null, In | null, Opt, Def, Ref, Hid>;
 	}
 
 	// a plain value is copied per parse, so docs never share it
-	default(value: In | (() => In)): Field<Out, In, Opt, true, Ref> {
+	default(value: In | (() => In)): Field<Out, In, Opt, true, Ref, Hid> {
 		const make = typeof value === "function" ? (value as () => unknown) : () => copy(value);
-		return this.with({ fallback: make }) as unknown as Field<Out, In, Opt, true, Ref>;
+		return this.with({ fallback: make }) as unknown as Field<Out, In, Opt, true, Ref, Hid>;
+	}
+
+	// a top-level field of a model: reads leave it out unless select() asks for it
+	hidden(): Field<Out, In, Opt, Def, Ref, true> {
+		return this.with({ isHidden: true }) as unknown as Field<Out, In, Opt, Def, Ref, true>;
 	}
 
 	unique(): this {
@@ -160,6 +170,10 @@ export abstract class Field<
 		return wire === null || wire === undefined ? wire : this._read(wire);
 	}
 
+	_hidden(): boolean {
+		return this.isHidden;
+	}
+
 	_indexes(path: string, found: Map<string, boolean>): void {
 		if (path === "" || !(this.isUnique || this.isIndexed)) return;
 		found.set(path, (found.get(path) ?? false) || this.isUnique);
@@ -169,7 +183,7 @@ export abstract class Field<
 		return undefined;
 	}
 
-	_child(_segment: string): Field<unknown, unknown, boolean, boolean> | undefined {
+	_child(_segment: string): AnyField | undefined {
 		return undefined;
 	}
 

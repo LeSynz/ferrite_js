@@ -135,7 +135,9 @@ describe("user management", () => {
 		await first.close();
 
 		await admin.updateUser({ user: "temp", password: "second password", role: "readWrite" });
-		expect((await admin.users()).find((u) => u.name === "temp")).toMatchObject({ role: "readWrite", grants: [{ db: "*", role: "readWrite" }] });
+		const temp = (await admin.users()).find((u) => u.name === "temp");
+		expect(temp).toMatchObject({ role: "readWrite", grants: [{ db: "*", role: "readWrite" }] });
+		expect(temp!.role).toBe("readWrite");
 		await expect(connect(server.uri("/shop"), { user: "temp", password: "first password" })).rejects.toBeInstanceOf(AuthenticationError);
 		const second = await connect(server.uri("/shop"), { user: "temp", password: "second password" });
 		await second.db().collection("t").insertOne({ a: 1 });

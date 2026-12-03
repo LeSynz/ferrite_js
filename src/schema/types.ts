@@ -1,7 +1,7 @@
 import type { Float, ObjectId } from "../client/values.js";
 import type { Field } from "./field.js";
 
-export type AnyField = Field<unknown, unknown, boolean, boolean, unknown>;
+export type AnyField = Field<unknown, unknown, boolean, boolean, unknown, boolean>;
 export type Shape = { readonly [key: string]: AnyField };
 
 export type Flatten<T> = { [K in keyof T]: T[K] } & {};
@@ -28,6 +28,9 @@ export type ObjectIn<S extends Shape> = Flatten<
 >;
 
 export type Doc<S extends Shape> = Flatten<{ _id: ObjectId } & ObjectOut<S>>;
+export type HiddenKeys<S extends Shape> = { [K in keyof S]: S[K]["~hidden"] extends true ? K : never }[keyof S];
+// what a model reads: the doc without its hidden fields
+export type Visible<S extends Shape> = Flatten<Omit<Doc<S>, HiddenKeys<S>>>;
 export type DocInput<S extends Shape> = Flatten<{ _id?: ObjectId } & ObjectIn<S>>;
 // parse output: validated, defaults applied, _id only if one was passed
 export type Draft<S extends Shape> = Flatten<{ _id?: ObjectId } & ObjectOut<S>>;

@@ -97,6 +97,14 @@ describe("connection string", () => {
 		fails("ferrite://h/?pipeline=0");
 	});
 
+	test("a request times out after 30 s and the socket has keepalive, unless told otherwise", () => {
+		expect(resolveOptions("ferrite://h/")).toMatchObject({ timeout: 30_000, keepAlive: 10_000, connectTimeout: 10_000 });
+		expect(resolveOptions("ferrite://h/?timeout=0&keepAlive=0")).toMatchObject({ timeout: 0, keepAlive: 0 });
+		expect(resolveOptions("ferrite://h/?keepAlive=500").keepAlive).toBe(500);
+		expect(resolveOptions("ferrite://h/", { timeout: 0 }).timeout).toBe(0);
+		fails("ferrite://h/?keepAlive=soon");
+	});
+
 	test("an unknown option, or not a ferrite string", () => {
 		fails("ferrite://h/?nope=1", /unknown option nope/);
 		fails("mongodb://h");
