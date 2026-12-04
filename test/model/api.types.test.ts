@@ -567,6 +567,90 @@ describe("populate", () => {
 		expectTypeOf(check).toBeFunction();
 	});
 
+	it("swaps the type of a path inside a populated document", () => {
+		const check = async () => {
+			const Org = model("orgs_n", { name: t.string() });
+			const Member = model("members_n", { name: t.string(), org: t.objectId().ref(Org).optional(), friends: t.array(t.objectId().ref(Org)) });
+			const Article = model("articles_n", { title: t.string(), author: t.objectId().ref(Member), editor: t.objectId().ref(Member).nullable() });
+			const Comment = model("comments_n", { text: t.string(), article: t.objectId().ref(Article) });
+			type OrgDoc = { _id: ObjectId; name: string };
+
+			const [deep] = await Article.find().populate("author.org");
+			expectTypeOf(deep!.author).toEqualTypeOf<{ _id: ObjectId; name: string; org?: OrgDoc | null; friends: ObjectId[] } | null>();
+			expectTypeOf(deep!.editor).toEqualTypeOf<ObjectId | null>();
+			const [both] = await Article.find().populate("author.org", "author.friends", "editor");
+			expectTypeOf(both!.author!.friends).toEqualTypeOf<(OrgDoc | null)[]>();
+			expectTypeOf(both!.author!.org).toEqualTypeOf<OrgDoc | null | undefined>();
+			expectTypeOf(both!.editor!.org).toEqualTypeOf<ObjectId | undefined>();
+
+			const [later] = await Article.find().populate("author.org").populate("author");
+			expectTypeOf(later!.author!.org).toEqualTypeOf<OrgDoc | null | undefined>();
+			const [earlier] = await Article.find().populate("author").populate("author.org");
+			expectTypeOf(earlier!.author!.org).toEqualTypeOf<OrgDoc | null | undefined>();
+			const [flat] = await Article.find().populate("author");
+			expectTypeOf(flat!.author!.org).toEqualTypeOf<ObjectId | undefined>();
+
+			const [three] = await Comment.find().populate("article.author.org");
+			expectTypeOf(three!.article!.author!.org).toEqualTypeOf<OrgDoc | null | undefined>();
+			expectTypeOf(three!.article!.editor).toEqualTypeOf<ObjectId | null>();
+
+			expectTypeOf((await Article.findOne({}, { populate: ["author.org"] }))!.author!.org).toEqualTypeOf<OrgDoc | null | undefined>();
+			expectTypeOf((await Article.findById("x", { populate: ["author.friends", "editor"] }))!.author!.friends).toEqualTypeOf<(OrgDoc | null)[]>();
+			expectTypeOf((await Article.find().populate("author.org").first())!.author!.org).toEqualTypeOf<OrgDoc | null | undefined>();
+
+			const [picked] = await Article.find().populate("author.org").select({ author: 1 });
+			expectTypeOf(picked!.author!.org).toEqualTypeOf<OrgDoc | null | undefined>();
+			const [named] = await Article.find().populate("author", { select: ["name", "org"] }).populate("author.org");
+			expectTypeOf(named!.author).toEqualTypeOf<{ _id: ObjectId; name: string; org?: OrgDoc | null } | null>();
+			const [cut] = await Article.find().populate("author.org").populate("author", { select: ["name"] });
+			expectTypeOf(cut!.author).toEqualTypeOf<{ _id: ObjectId; name: string } | null>();
+
+			// @ts-expect-error
+			Article.find().populate("author.name");
+			// @ts-expect-error
+			Article.find().populate("author.org.name");
+			// @ts-expect-error
+			Article.find().populate("title.org");
+			// @ts-expect-error
+			Article.find().populate("author.nope");
+			// @ts-expect-error
+			await Article.findOne({}, { populate: ["author.name"] });
+			// @ts-expect-error
+			await Article.findById("x", { populate: ["author.friends.x"] });
+		};
+		expectTypeOf(check).toBeFunction();
+	});
+
+	it("swaps the type of what findOneAndUpdate and findOneAndDelete give back", () => {
+		const check = async () => {
+			const Org = model("orgs_f", { name: t.string() });
+			const Member = model("members_f", { name: t.string(), org: t.objectId().ref(Org).optional(), token: t.string().hidden() });
+			const Item = model("items_f", { title: t.string(), owner: t.objectId().ref(Member), tags: t.array(t.objectId().ref(Org)) });
+			type OrgDoc = { _id: ObjectId; name: string };
+
+			const updated = await Item.findOneAndUpdate({}, { $set: { title: "a" } }, { populate: ["owner", "tags"] });
+			expectTypeOf(updated!.owner).toEqualTypeOf<{ _id: ObjectId; name: string; org?: ObjectId } | null>();
+			expectTypeOf(updated!.tags).toEqualTypeOf<(OrgDoc | null)[]>();
+			const deep = await Item.findOneAndUpdate({}, { $set: { title: "a" } }, { populate: ["owner.org"], returnDocument: "after" });
+			expectTypeOf(deep!.owner!.org).toEqualTypeOf<OrgDoc | null | undefined>();
+			const picked = await Item.findOneAndUpdate({}, { $set: { title: "a" } }, { projection: { owner: 1 }, populate: ["owner"] });
+			expectTypeOf(picked!).toEqualTypeOf<{ _id: ObjectId; owner: { _id: ObjectId; name: string; org?: ObjectId } | null }>();
+			const plain = await Item.findOneAndUpdate({}, { $set: { title: "a" } });
+			expectTypeOf(plain!.owner).toEqualTypeOf<ObjectId>();
+
+			const deleted = await Item.findOneAndDelete({}, { populate: ["owner.org", "tags"] });
+			expectTypeOf(deleted!.owner!.org).toEqualTypeOf<OrgDoc | null | undefined>();
+			expectTypeOf(deleted!.tags).toEqualTypeOf<(OrgDoc | null)[]>();
+			expectTypeOf((await Item.findOneAndDelete({}))!.owner).toEqualTypeOf<ObjectId>();
+
+			// @ts-expect-error
+			await Item.findOneAndUpdate({}, { $set: { title: "a" } }, { populate: ["title"] });
+			// @ts-expect-error
+			await Item.findOneAndDelete({}, { populate: ["owner.token"] });
+		};
+		expectTypeOf(check).toBeFunction();
+	});
+
 	it("leaves a model without references as it is", () => {
 		const check = async () => {
 			const Plain = model("plain_t", { name: t.string() });

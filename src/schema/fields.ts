@@ -1,6 +1,6 @@
 import { Float, isFloat, isObjectId, type ObjectId } from "../client/values.js";
 import type { Issue } from "./errors.js";
-import { Field, expected, join, type RefTarget } from "./field.js";
+import { Field, expected, join, type Link, type RefTarget } from "./field.js";
 import type { AnyField, ObjectIn, ObjectOut, Shape } from "./types.js";
 
 const I64_MIN = -(2n ** 63n);
@@ -244,9 +244,9 @@ export class ObjectIdField extends Field<ObjectId> {
 	private target: RefTarget | undefined = undefined;
 
 	// ref() first: optional(), nullable() and default() return a plain Field
-	ref<D>(target: RefTarget<D>): Field<ObjectId, ObjectId, false, false, D> {
+	ref<D, Rf>(target: RefTarget<D, Rf>): Field<ObjectId, ObjectId, false, false, Link<D, Rf>> {
 		if (typeof target?.find !== "function") throw new TypeError("ref() needs a model, is it defined before this schema?");
-		return this.with({ target }) as unknown as Field<ObjectId, ObjectId, false, false, D>;
+		return this.with({ target }) as unknown as Field<ObjectId, ObjectId, false, false, Link<D, Rf>>;
 	}
 
 	override _ref(): RefTarget | undefined {

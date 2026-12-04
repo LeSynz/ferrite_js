@@ -61,11 +61,24 @@ export function expected(what: string, value: unknown): string {
 	return `expected ${what}, got ${describe(value)}`;
 }
 
-// D is what populate() puts in place of the id
-export interface RefTarget<D = unknown> {
+// what a reference points at: the doc populate() puts in place of the id, and the references of that doc
+export interface Link<D = unknown, Rf = {}> {
+	readonly "~doc": D;
+	readonly "~refs": Rf;
+}
+
+interface Lookup extends PromiseLike<unknown[]> {
+	select(projection: any): Lookup;
+	populate(...args: any[]): Lookup;
+}
+
+export interface RefTarget<D = unknown, Rf = {}> {
 	readonly name: string;
 	readonly "~out": D;
-	find(filter: any): PromiseLike<unknown[]> & { select(projection: any): PromiseLike<unknown[]> };
+	readonly "~refs": Rf;
+	find(filter: any): Lookup;
+	// checks the paths below a reference before anything is sent
+	_targets(paths: readonly { path: string; select?: any }[], prefix: string): unknown;
 }
 
 export abstract class Field<

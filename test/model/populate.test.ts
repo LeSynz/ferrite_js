@@ -199,6 +199,207 @@ describe("populate", () => {
 		spy.mockRestore();
 	});
 
+	describe("nested", () => {
+		const Org = model("pop_orgs", { name: t.string() }, { computed: { shout: (o) => o.name.toUpperCase() } });
+		const Member = model("pop_members", { name: t.string(), org: t.objectId().ref(Org).optional(), secret: t.string().hidden().optional() });
+		const Article = model("pop_articles", {
+			title: t.string(),
+			author: t.objectId().ref(Member),
+			reviewers: t.array(t.objectId().ref(Member)),
+		});
+		const Comment = model("pop_comments", { text: t.string(), article: t.objectId().ref(Article) });
+
+		async function seedNested() {
+			await Promise.all([Org.drop(), Member.drop(), Article.drop(), Comment.drop()]);
+			const [acme, zeta] = await Org.create([{ name: "Acme" }, { name: "Zeta" }]);
+			const [ada, bob, cy] = await Member.create([
+				{ name: "Ada", org: acme!._id, secret: "s1" },
+				{ name: "Bob", org: zeta!._id },
+				{ name: "Cy" },
+			]);
+			const [one, two] = await Article.create([
+				{ title: "one", author: ada!._id, reviewers: [bob!._id, cy!._id, ada!._id] },
+				{ title: "two", author: bob!._id, reviewers: [] },
+			]);
+			const [note] = await Comment.create([{ text: "hi", article: one!._id }]);
+			return { acme: acme!, zeta: zeta!, ada: ada!, bob: bob!, cy: cy!, one: one!, two: two!, note: note! };
+		}
+
+		it("populates a path inside a populated document, in find, findOne and findById", async () => {
+			const { acme, zeta, ada, one, two } = await seedNested();
+			const found = await Article.find().sort({ title: 1 }).populate("author.org");
+			expect(found.map((a) => a.author)).toEqual([
+				{ _id: ada._id, name: "Ada", org: { ...acme } },
+				{ _id: expect.any(ObjectId), name: "Bob", org: { ...zeta } },
+			]);
+			expect(found[0]!.author!.org!.shout).toBe("ACME");
+			expect(found[0]!.reviewers[0]).toBeInstanceOf(ObjectId);
+			const byOne = await Article.findOne({ title: "one" }, { populate: ["author.org"] });
+			expect(byOne!.author!.org).toEqual(acme);
+			const byId = await Article.findById(two._id, { populate: ["author.org"] });
+			expect(byId!.author!.org).toEqual(zeta);
+			expect((await Article.find({ title: "one" }).populate("author.org").first())!.author!.org).toEqual(acme);
+			expect(one.title).toBe("one");
+		});
+
+		it("goes through arrays, and keeps the places of what is missing", async () => {
+			const { acme, zeta, bob, cy } = await seedNested();
+			await Org.deleteOne({ _id: zeta._id });
+			const [article] = await Article.find({ title: "one" }).populate("reviewers.org");
+			expect(article!.reviewers).toEqual([
+				{ _id: bob._id, name: "Bob", org: null },
+				{ _id: cy._id, name: "Cy" },
+				expect.objectContaining({ name: "Ada", org: acme }),
+			]);
+			expect(article!.reviewers[1]).not.toHaveProperty("org");
+		});
+
+		it("goes three levels down, and the same path given with its parents is the same", async () => {
+			const { acme, note } = await seedNested();
+			const a = await Comment.find().populate("article.author.org");
+			expect(a[0]).toMatchObject({ _id: note._id, article: { title: "one", author: { name: "Ada", org: { name: "Acme" } } } });
+			expect(a[0]!.article!.reviewers[0]).toBeInstanceOf(ObjectId);
+			const b = await Comment.find().populate("article", "article.author", "article.author.org");
+			expect(b).toEqual(a);
+			const c = await Comment.find().populate("article.author.org").populate("article");
+			expect(c).toEqual(a);
+			const d = await Comment.find().populate("article.author", "article.reviewers");
+			expect(d[0]!.article!.author!.org).toBeInstanceOf(ObjectId);
+			expect(d[0]!.article!.reviewers[0]).toMatchObject({ name: "Bob" });
+			expect((a[0]!.article!.author!.org as unknown as { _id: ObjectId })._id).toEqual(acme._id);
+		});
+
+		it("looks each level up once", async () => {
+			await seedNested();
+			const members = vi.spyOn(Member, "find");
+			const orgs = vi.spyOn(Org, "find");
+			await Article.find().populate("author.org", "reviewers.org");
+			expect(members).toHaveBeenCalledTimes(2);
+			expect(orgs).toHaveBeenCalledTimes(2);
+			const [{ $in }] = [orgs.mock.calls[0]![0]!._id as { $in: ObjectId[] }];
+			expect($in).toHaveLength(2);
+			members.mockRestore();
+			orgs.mockRestore();
+			const quiet = vi.spyOn(Org, "find");
+			await Article.find({ title: "two" }).populate("reviewers.org");
+			expect(quiet).not.toHaveBeenCalled();
+			quiet.mockRestore();
+		});
+
+		it("works with select on the document in the middle, and the hidden fields stay out", async () => {
+			const { ada, acme } = await seedNested();
+			const [kept] = await Article.find({ title: "one" }).populate("author", { select: ["name", "org"] }).populate("author.org");
+			expect(kept!.author).toEqual({ _id: ada._id, name: "Ada", org: { ...acme } });
+			const [left] = await Article.find({ title: "one" }).populate("author", { select: ["name"] }).populate("author.org");
+			expect(left!.author).toEqual({ _id: ada._id, name: "Ada" });
+			const [plain] = await Article.find({ title: "one" }).populate("author.org");
+			expect(plain!.author).not.toHaveProperty("secret");
+			const [picked] = await Article.find({ title: "one" }).populate("author.org").select({ author: 1, _id: 0 });
+			expect(picked).toEqual({ author: { _id: ada._id, name: "Ada", org: { ...acme } } });
+			const [out] = await Article.find({ title: "one" }).select({ title: 1, _id: 0 }).populate("author.org");
+			expect(out).toEqual({ title: "one" });
+		});
+
+		it("takes select for the last document of a path", async () => {
+			const { acme } = await seedNested();
+			const [article] = await Article.find({ title: "one" }).populate("author.org", { select: ["name"] } as never);
+			expect(article!.author!.org).toEqual({ _id: acme._id, name: "Acme" });
+		});
+
+		it("is an error for a path below that is not a reference, before anything is sent", async () => {
+			await seedNested();
+			const articles = vi.spyOn(Article.collection, "find");
+			const members = vi.spyOn(Member.collection, "find");
+			for (const [path, named] of [["author.name", "author.name"], ["author.nope", "author.nope"], ["author.org.name", "author.org.name"], ["author.", "author."], ["title.org", "title"], ["author.secret", "author.secret"]] as const) {
+				await expect(Article.find().populate(path as never)).rejects.toThrow(new RegExp(`populate ${named.replaceAll(".", "\\.")}: .*not a reference`));
+				await expect(Article.findOne({}, { populate: [path] as never })).rejects.toThrow(/not a reference/);
+				await expect(Article.findById("0123456789abcdef01234567", { populate: [path] as never })).rejects.toThrow(/not a reference/);
+			}
+			expect(articles).not.toHaveBeenCalled();
+			expect(members).not.toHaveBeenCalled();
+			articles.mockRestore();
+			members.mockRestore();
+		});
+
+		it("works on a bound model", async () => {
+			const { acme, ada } = await seedNested();
+			const other = client.db("populate_nested_other");
+			const bound = Article.bind(other);
+			await bound.create({ title: "elsewhere", author: ada._id, reviewers: [] });
+			const [article] = await bound.find().populate("author.org");
+			expect(article!.author!.org).toEqual(acme);
+			await bound.drop();
+		});
+	});
+
+	describe("in findOneAndUpdate and findOneAndDelete", () => {
+		it("populates the document that comes back, before or after the change", async () => {
+			const { ada, bob, red, blue } = await seed();
+			const after = await Post.findOneAndUpdate({ title: "one" }, { $set: { title: "uno", author: bob._id } }, { returnDocument: "after", populate: ["author", "tags"] });
+			expect(after).toMatchObject({ title: "uno", author: { name: "Bob", shout: "BOB" }, tags: [red, blue] });
+			expect(after!.seen).toBe("id");
+			const before = await Post.findOneAndUpdate({ title: "uno" }, { $set: { author: ada._id } }, { populate: ["author"] });
+			expect(before!.author).toEqual(bob);
+			expect((await Post.findOne({ title: "uno" }))!.author).toEqual(ada._id);
+		});
+
+		it("gives null, and looks nothing up, when nothing matched", async () => {
+			await seed();
+			const spy = vi.spyOn(User, "find");
+			expect(await Post.findOneAndUpdate({ title: "none" }, { $set: { title: "x" } }, { populate: ["author"] })).toBeNull();
+			expect(await Post.findOneAndDelete({ title: "none" }, { populate: ["author"] })).toBeNull();
+			expect(spy).not.toHaveBeenCalled();
+			spy.mockRestore();
+		});
+
+		it("works with a projection, an upsert and a sort", async () => {
+			const { ada } = await seed();
+			const picked = await Post.findOneAndUpdate({ title: "one" }, { $set: { title: "x" } }, { returnDocument: "after", projection: { author: 1, title: 1 }, populate: ["author", "editor"] });
+			expect(picked).toEqual({ _id: expect.any(ObjectId), title: "x", author: ada });
+			const made = await Post.findOneAndUpdate({ title: "new" }, { $set: { author: ada._id, tags: [] } }, { upsert: true, returnDocument: "after", populate: ["author"] });
+			expect(made).toMatchObject({ title: "new", author: { name: "Ada" } });
+			const last = await Post.findOneAndUpdate({}, { $set: { title: "last" } }, { sort: { title: -1 }, returnDocument: "after", populate: ["author"] });
+			expect(last).toMatchObject({ title: "last", author: { name: expect.any(String) } });
+		});
+
+		it("checks the paths before it writes", async () => {
+			await seed();
+			for (const path of ["title", "nope", "author.name"]) {
+				await expect(Post.findOneAndUpdate({ title: "one" }, { $set: { title: "changed" } }, { populate: [path] as never })).rejects.toThrow(/not a reference/);
+				await expect(Post.findOneAndDelete({ title: "one" }, { populate: [path] as never })).rejects.toThrow(/not a reference/);
+			}
+			expect(await Post.count({ title: "one" })).toBe(1);
+		});
+
+		it("populates the deleted document, and the hooks still run", async () => {
+			const { ada } = await seed();
+			const seen: unknown[] = [];
+			const Hooked = model("pop_posts", { title: t.string(), author: t.objectId().ref(User), editor: t.objectId().ref(User).optional(), tags: t.array(t.objectId().ref(Tag)), plain: t.objectId().optional() }, {
+				hooks: { afterDelete: (result) => void seen.push(result), afterUpdate: (result) => void seen.push(result) },
+			});
+			const deleted = await Hooked.findOneAndDelete({ title: "three" }, { populate: ["author"] });
+			expect(deleted).toMatchObject({ title: "three", author: ada });
+			expect(await Hooked.count({ title: "three" })).toBe(0);
+			await Hooked.findOneAndUpdate({ title: "one" }, { $set: { title: "x" } }, { populate: ["tags"] });
+			expect(seen).toEqual([{ deleted: 1 }, { count: 1 }]);
+		});
+
+		it("goes below a reference, and leaves hidden fields of the other model out", async () => {
+			const Org = model("pop_f_orgs", { name: t.string() });
+			const Member = model("pop_f_members", { name: t.string(), org: t.objectId().ref(Org), token: t.string().hidden() });
+			const Item = model("pop_f_items", { title: t.string(), owner: t.objectId().ref(Member) });
+			await Promise.all([Org.drop(), Member.drop(), Item.drop()]);
+			const org = await Org.create({ name: "Acme" });
+			const member = await Member.create({ name: "Ada", org: org._id, token: "t" });
+			await Item.create([{ title: "a", owner: member._id }, { title: "b", owner: member._id }]);
+			const updated = await Item.findOneAndUpdate({ title: "a" }, { $set: { title: "c" } }, { returnDocument: "after", populate: ["owner.org"] });
+			expect(updated!.owner).toEqual({ _id: member._id, name: "Ada", org });
+			const deleted = await Item.findOneAndDelete({ title: "b" }, { populate: ["owner.org"] });
+			expect(deleted!.owner!.org).toEqual(org);
+			await Promise.all([Org.drop(), Member.drop(), Item.drop()]);
+		});
+	});
+
 	it("refuses ref() without a model", () => {
 		expect(() => t.objectId().ref(undefined as never)).toThrow(/needs a model/);
 	});

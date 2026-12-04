@@ -10,7 +10,7 @@ import type { Flatten, HiddenKeys, Visible } from "../schema/types.js";
 import { encodePipeline, plain, type Pipeline } from "./aggregate.js";
 import { elementOf, encodeFilter, isPlain, type Element, type Filter } from "./filter.js";
 import type { Projected, Projection, Seen } from "./projection.js";
-import { ModelQuery, type Populated, type PopulatePath, type QueryState, type Refs } from "./query.js";
+import { ModelQuery, type PopulatedBy, type PopulatePath, type QueryState, type RefPaths, type Refs } from "./query.js";
 import type { Sort } from "./sort.js";
 import { completeUpsert, encodeUpdate, keepBounds, validateUpdate, type ArrayFilter, type ArrayFilters, type UpdateOps } from "./update.js";
 
@@ -22,6 +22,8 @@ export interface ModelOptions {
 	timestamps?: boolean | TimestampOptions;
 	hooks?: Hooks<any>;
 	computed?: Computed<any>;
+	// ms for each request of the model, instead of the `timeout` of the client. 0 is no limit
+	timeout?: number;
 }
 
 // not stored, added on read. select() leaves them out since the doc is partial
@@ -115,8 +117,8 @@ function stampNames(option: ModelOptions["timestamps"]): { createdAt?: string; u
 	return { ...(createdAt && { createdAt }), ...(updatedAt && { updatedAt }) };
 }
 
-// a populated path, the model it refers to, and the projection for it
-type Target = [path: string, model: RefTarget, projection?: Record<string, unknown>];
+// a populated path, the model it refers to, the projection for it, and the paths to populate in what it finds
+type Target = [path: string, model: RefTarget, projection: Record<string, unknown> | undefined, below: PopulatePath[]];
 
 function sameFields(a: readonly string[], b: readonly string[]): boolean {
 	return a.length === b.length && a.every((field, i) => field === b[i]);
@@ -129,6 +131,7 @@ function hiddenOf(shape: Shape): string[] {
 export class Model<S extends Shape, X extends object = {}> {
 	declare readonly "~out": Read<S, X>;
 	declare readonly "~in": DocInput<S>;
+	declare readonly "~refs": Refs<S>;
 
 	private readonly stamps: { createdAt?: string; updatedAt?: string };
 	private readonly hidden: string[];
@@ -145,16 +148,21 @@ export class Model<S extends Shape, X extends object = {}> {
 
 	// typed escape hatch for what the model has no method for
 	get collection(): Collection<Doc<S>> {
-		return this.database().collection<Doc<S>>(this.options.collection ?? this.name);
+		return this.open<Doc<S>>();
 	}
 
 	// untyped: the model checks input and decodes output itself
 	private get raw(): Collection {
-		return this.database().collection(this.options.collection ?? this.name);
+		return this.open();
 	}
 
 	bind(db: Database | Client): Model<S, X> {
 		return new Model(this.name, this.schema, { ...this.options, db });
+	}
+
+	// the same model with this many ms for each request, in place of the client's `timeout`. The lookups of populate keep the other models' own
+	withTimeout(timeout: number): Model<S, X> {
+		return new Model(this.name, this.schema, { ...this.options, timeout });
 	}
 
 	async create(input: DocInput<S>): Promise<Read<S, X>>;
@@ -189,26 +197,26 @@ export class Model<S extends Shape, X extends object = {}> {
 		return new ModelQuery({ find: (state) => this.run(state), count: (f) => this.raw.count(f) }, { filter: this.filter(filter) });
 	}
 
-	async findOne<K extends keyof Refs<S> & string = never>(
+	async findOne<K extends RefPaths<Refs<S>> = never>(
 		filter: Filter<Doc<S>> = {},
 		options: { populate?: readonly K[] } = {},
-	): Promise<Populated<Read<S, X>, K, Refs<S>> | null> {
+	): Promise<PopulatedBy<Read<S, X>, Refs<S>, K> | null> {
 		return this.find(filter)
 			.populate(...(options.populate ?? []))
 			.first();
 	}
 
-	async findById<K extends keyof Refs<S> & string = never>(
+	async findById<K extends RefPaths<Refs<S>> = never>(
 		id: ObjectId | string,
 		options: { populate?: readonly K[] } = {},
-	): Promise<Populated<Read<S, X>, K, Refs<S>> | null> {
-		const targets = this.targets((options.populate ?? []).map((path) => ({ path })));
+	): Promise<PopulatedBy<Read<S, X>, Refs<S>, K> | null> {
+		const targets = this._targets((options.populate ?? []).map((path) => ({ path })));
 		const projection = this.projection();
 		const doc = await this.raw.get(id, projection && { projection });
 		if (doc === null) return null;
 		const read = this.read(this.schema.decode(doc));
 		await this.populate([read], targets);
-		return read as Populated<Read<S, X>, K, Refs<S>>;
+		return read as PopulatedBy<Read<S, X>, Refs<S>, K>;
 	}
 
 	async count(filter: Filter<Doc<S>> = {}): Promise<number> {
@@ -279,32 +287,48 @@ export class Model<S extends Shape, X extends object = {}> {
 	}
 
 	// a projected doc is not whole, so it gets no computed fields
-	async findOneAndUpdate<const F extends ArrayFilters = readonly [], const P extends Projection<Doc<S>> | undefined = undefined>(
+	async findOneAndUpdate<
+		const F extends ArrayFilters = readonly [],
+		const P extends Projection<Doc<S>> | undefined = undefined,
+		const K extends RefPaths<Refs<S>> = never,
+	>(
 		filter: Filter<Doc<S>>,
 		update: UpdateOps<Doc<S>, ArrayFilterNames<F>>,
-		options: WriteOptions<F> & { sort?: Sort<Doc<S>>; projection?: P; returnDocument?: "before" | "after" } = {},
-	): Promise<Updated<Doc<S>, Read<S, X>, P, HiddenKeys<S>> | null> {
+		options: WriteOptions<F> & { sort?: Sort<Doc<S>>; projection?: P; returnDocument?: "before" | "after"; populate?: readonly K[] } = {},
+	): Promise<PopulatedBy<Updated<Doc<S>, Read<S, X>, P, HiddenKeys<S>>, Refs<S>, K> | null> {
+		const { populate, ...rest } = options;
+		const targets = this._targets((populate ?? []).map((path) => ({ path })));
 		const wire = this.filter(filter);
 		const changed = await this.beforeUpdate(filter, update);
 		const sent = this.update(filter, changed, options.upsert);
 		const bounded = keepBounds(this.schema, wire, changed as Record<string, unknown>, options.upsert);
 		const projection = this.projection(options.projection);
-		const sentOptions = { ...options, ...writeOptions(options), ...(projection && { projection }) };
+		const sentOptions = { ...rest, ...writeOptions(options), ...(projection && { projection }) };
 		const doc = await this.raw.findOneAndUpdate(bounded, sent, sentOptions as { upsert?: boolean });
 		await this.afterUpdate({ count: doc === null ? 0 : 1 }, filter, changed);
 		if (doc === null) return null;
 		const found = this.schema.decode(doc);
-		return (options.projection === undefined ? this.read(found) : found) as never;
+		const out = options.projection === undefined ? this.read(found) : found;
+		await this.populate([out], targets);
+		return out as never;
 	}
 
-	async findOneAndDelete(filter: Filter<Doc<S>>, options: { sort?: Sort<Doc<S>> } = {}): Promise<Read<S, X> | null> {
+	async findOneAndDelete<const K extends RefPaths<Refs<S>> = never>(
+		filter: Filter<Doc<S>>,
+		options: { sort?: Sort<Doc<S>>; populate?: readonly K[] } = {},
+	): Promise<PopulatedBy<Read<S, X>, Refs<S>, K> | null> {
+		const { populate, ...rest } = options;
+		const targets = this._targets((populate ?? []).map((path) => ({ path })));
 		const hooks = this.hooks;
 		const wire = this.filter(filter);
 		await hooks?.beforeDelete?.(filter);
 		const projection = this.projection();
-		const doc = await this.raw.findOneAndDelete(wire, { ...options, ...(projection && { projection }) } as object);
+		const doc = await this.raw.findOneAndDelete(wire, { ...rest, ...(projection && { projection }) } as object);
 		await hooks?.afterDelete?.({ deleted: doc === null ? 0 : 1 }, filter);
-		return doc === null ? null : this.read(this.schema.decode(doc));
+		if (doc === null) return null;
+		const out = this.read(this.schema.decode(doc));
+		await this.populate([out], targets);
+		return out as PopulatedBy<Read<S, X>, Refs<S>, K>;
 	}
 
 	async distinct<P extends Paths<Doc<S>>>(field: P, filter: Filter<Doc<S>> = {}): Promise<Element<PathValue<Doc<S>, P>>[]> {
@@ -365,6 +389,12 @@ export class Model<S extends Shape, X extends object = {}> {
 
 	private get hooks(): Hooks<S> | undefined {
 		return this.options.hooks;
+	}
+
+	private open<T extends { _id: ObjectId }>(): Collection<T> {
+		const collection = this.database().collection<T>(this.options.collection ?? this.name);
+		const { timeout } = this.options;
+		return timeout === undefined ? collection : collection.withTimeout(timeout);
 	}
 
 	private database(): Database {
@@ -475,7 +505,7 @@ export class Model<S extends Shape, X extends object = {}> {
 	// a projected document is not whole, so nothing is computed from it
 	private async run(state: QueryState): Promise<Doc<S>[] | Read<S, X>[]> {
 		const { filter, populate, ...options } = state;
-		const targets = this.targets(populate ?? []);
+		const targets = this._targets(populate ?? []);
 		const projection = this.projection(options.projection);
 		const docs = (await this.raw.find(filter, { ...options, ...(projection && { projection }) })).map((doc) => this.schema.decode(doc));
 		const out = state.projection === undefined ? docs.map((doc) => this.read(doc)) : docs;
@@ -483,16 +513,27 @@ export class Model<S extends Shape, X extends object = {}> {
 		return out;
 	}
 
-	// checked up front, so a bad path throws before any query. A path given twice has its last select
-	private targets(paths: readonly PopulatePath[]): Target[] {
-		const last = new Map(paths.map((entry) => [entry.path, entry]));
-		return [...last.values()].map(({ path, select }) => {
+	// checked up front, so a bad path throws before any query, and so do those below a reference ("author.org", prefix "").
+	// A path given twice has its last select
+	_targets(paths: readonly PopulatePath[], prefix = ""): Target[] {
+		const roots = new Map<string, { select: PopulatePath["select"] | undefined; below: PopulatePath[] }>();
+		for (const entry of paths) {
+			const dot = entry.path.indexOf(".");
+			const root = dot < 0 ? entry.path : entry.path.slice(0, dot);
+			const found = roots.get(root) ?? { select: undefined, below: [] };
+			roots.set(root, found);
+			if (dot < 0) found.select = entry.select;
+			else found.below.push({ ...entry, path: entry.path.slice(dot + 1) });
+		}
+		return [...roots].map(([path, { select, below }]) => {
+			const named = prefix + path;
 			const target = Object.hasOwn(this.schema.shape, path) ? this.schema.shape[path]!._ref() : undefined;
-			if (target === undefined) throw new TypeError(`populate ${path}: not a reference, declare it with t.objectId().ref(Model)`);
-			if (select === undefined) return [path, target];
+			if (target === undefined) throw new TypeError(`populate ${named}: not a reference, declare it with t.objectId().ref(Model)`);
+			target._targets(below, `${named}.`);
+			if (select === undefined) return [path, target, undefined, below];
 			const projection = Array.isArray(select) ? { _id: 1, ...Object.fromEntries(select.map((name) => [name, 1])) } : select;
-			if (projection._id === 0 || projection._id === false) throw new TypeError(`populate ${path}: select has to keep _id, the documents are joined on it`);
-			return [path, target, projection];
+			if (projection._id === 0 || projection._id === false) throw new TypeError(`populate ${named}: select has to keep _id, the documents are joined on it`);
+			return [path, target, projection, below];
 		});
 	}
 
@@ -500,7 +541,7 @@ export class Model<S extends Shape, X extends object = {}> {
 	private async populate(docs: object[], targets: Target[]): Promise<void> {
 		const rows = docs as Record<string, unknown>[];
 		await Promise.all(
-			targets.map(async ([path, target, projection]) => {
+			targets.map(async ([path, target, projection, below]) => {
 				const ids = new Map<string, ObjectId>();
 				for (const row of rows) {
 					for (const id of [row[path]].flat()) {
@@ -508,7 +549,7 @@ export class Model<S extends Shape, X extends object = {}> {
 					}
 				}
 				if (ids.size === 0) return;
-				const found = await this.lookup(path, target, [...ids.values()], projection);
+				const found = await this.lookup(path, target, [...ids.values()], projection, below);
 				const byId = new Map(found.map((doc) => [(doc as { _id: ObjectId })._id.hex, doc]));
 				const swap = (id: unknown) => (isObjectId(id) ? (byId.get(id.hex) ?? null) : id);
 				for (const row of rows) {
@@ -519,12 +560,16 @@ export class Model<S extends Shape, X extends object = {}> {
 		);
 	}
 
-	private async lookup(path: string, target: RefTarget, ids: ObjectId[], projection?: object): Promise<unknown[]> {
+	private async lookup(path: string, target: RefTarget, ids: ObjectId[], projection: object | undefined, below: PopulatePath[]): Promise<unknown[]> {
 		try {
-			const query = target.find({ _id: { $in: ids } });
+			let query = target.find({ _id: { $in: ids } });
+			for (const entry of below) {
+				query = entry.select === undefined ? query.populate(entry.path) : query.populate(entry.path, { select: entry.select });
+			}
 			return await (projection === undefined ? query : query.select(projection));
 		} catch (error) {
-			if (!(error instanceof NotConnectedError)) throw error;
+			// one from further down is named already
+			if (!(error instanceof NotConnectedError) || error.cause !== undefined) throw error;
 			throw new NotConnectedError(`populate ${path}: the model ${target.name} is not connected, call connect() or pass db to model()`, { cause: error });
 		}
 	}

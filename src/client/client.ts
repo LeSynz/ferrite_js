@@ -76,7 +76,7 @@ export class Client {
 	}
 
 	// any request of the wire format, with no `db` unless it has one
-	command(request: Record<string, unknown>, options: { timeout?: number } = {}): Promise<Reply> {
+	command(request: Record<string, unknown>, options: { timeout?: number | undefined } = {}): Promise<Reply> {
 		return this.pool.request(request, options.timeout);
 	}
 

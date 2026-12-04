@@ -1,6 +1,7 @@
 import { rejectUndefined } from "./codec.js";
 import type { Reply } from "./connection.js";
 import type { Database } from "./database.js";
+import { ConfigError } from "./errors.js";
 import { Query, wireSort, type FindRequest } from "./query.js";
 import type {
 	DeleteResult,
@@ -22,13 +23,23 @@ export class Collection<T extends { _id: ObjectId } = Document> {
 	constructor(
 		readonly database: Database,
 		readonly name: string,
-	) {}
+		private readonly timeout?: number,
+	) {
+		if (timeout !== undefined && !(Number.isInteger(timeout) && timeout >= 0)) {
+			throw new ConfigError("timeout has to be a whole number of at least 0");
+		}
+	}
+
+	// the same collection, with this many ms for each request instead of the `timeout` of the client. 0 is no limit
+	withTimeout(timeout: number): Collection<T> {
+		return new Collection<T>(this.database, this.name, timeout);
+	}
 
 	private run(cmd: string, fields: Record<string, unknown> = {}): Promise<Reply> {
 		rejectUndefined(fields.filter, "filter");
 		rejectUndefined(fields.update, "update");
 		rejectUndefined(fields.arrayFilters, "arrayFilters");
-		return this.database.run({ cmd, collection: this.name, ...fields });
+		return this.database.run({ cmd, collection: this.name, ...fields }, this.timeout);
 	}
 
 	async insertOne(doc: NewDocument<T>): Promise<InsertOneResult> {

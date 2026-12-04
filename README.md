@@ -90,6 +90,16 @@ The `tls` options need `tls=true`, and the connection string and object forms ta
 
 `connect()` checks the server and the login before it returns. Requests are spread over the pool, up to `pipeline` at a time on each connection. A connection that is lost is replaced on the next request, and the request that was in flight fails with `ConnectionLostError`. It is not retried, since a write may have gone through. If the peer vanishes without closing the socket, nothing tells the client, and a request in flight fails with `TimeoutError` when `timeout` runs out (30 s unless you change it); keepalive finds a dead connection that is idle. `connect()` does not retry either: if the server may be restarting when your app starts, retry around it (a `ConnectionError` with `cause.code` of `ECONNREFUSED`). If the login is refused on such a reconnect (the password was changed, say), the client does not try again: every request fails with that `AuthenticationError` until you close the client and connect with the new login, so the server's lockout is not set off. A request longer than 16 MiB, the most the server takes, is refused at once with `LimitError` and nothing is sent.
 
+`timeout` can also be set for one call, one model or one collection. `withTimeout(ms)` gives the same model (or collection) with its own limit for every request, in place of the client's, and 0 means no limit. `{ timeout }` in the options of `model()` makes it the default of that model. `client.command(request, { timeout })` takes it for a raw request.
+
+```ts
+await User.withTimeout(500).find({ age: { $gt: 18 } }); // TimeoutError after 500 ms
+await Report.withTimeout(0).aggregate(pipeline);        // no limit, whatever the client says
+const Quick = model("sessions", { token: t.string() }, { timeout: 200 });
+```
+
+The lookups of `populate()` are separate requests made through the other models, so they keep those models' own limit. A request that times out may still have been done by the server, as with the client's `timeout`.
+
 The password or token is kept out of `util.inspect` and `JSON.stringify` of a client, a model and the settings, which print `[redacted]`.
 
 ### The first user
@@ -431,7 +441,7 @@ await Post.find().populate("author", { select: ["name", "email"] });   // author
 await Post.find().populate("author", { select: { passwordHash: 0 } }); // everything but passwordHash
 ```
 
-`t.objectId().ref(Model)` marks a field (or an array element) as the id of a document of that model. It is stored as a plain ObjectId, and `populate()` replaces the ids in the result by the documents, in the result type too. The other paths keep their types. Populating a path that is not a reference is a type error, and throws a `TypeError` at runtime before anything is sent. Only top-level paths work, and nested populate is not built. `findOneAndUpdate` and `findOneAndDelete` do not populate.
+`t.objectId().ref(Model)` marks a field (or an array element) as the id of a document of that model. It is stored as a plain ObjectId, and `populate()` replaces the ids in the result by the documents, in the result type too. The other paths keep their types. Populating a path that is not a reference is a type error, and throws a `TypeError` at runtime before anything is sent. `findOneAndUpdate` and `findOneAndDelete` take `{ populate: ["author"] }` too, for the document they give back (the one before or after the change, as `returnDocument` says; the paths are checked before the write is sent, the lookups run after it and after the `after` hooks, so one that fails does not undo the write).
 
 It is done on the client, with one extra `find` with `$in` on the referenced model for each populated path, and the join in memory. The server's `$lookup` could do it in one request, but it gives arrays to unwind, runs below the model so the referenced model's computed fields and decoding would be lost, and would need a pipeline for each path and for each combination with `select()`.
 
@@ -439,6 +449,7 @@ It is done on the client, with one extra `find` with `$in` on the referenced mod
 - A missing document gives `null`, and in an array every element does, so the places stay the same. An absent or `null` field is left as it is, and a path with no ids sends no request.
 - The referenced model is read through its own model, so its computed fields are in the populated documents. It uses its own database: the default client, or the `db` it was made with. If it has none you get a `NotConnectedError` that names the path and the model. `bind()` on the model that populates does not change this.
 - Computed fields of the model that populates are worked out from the stored document, so they see the ids, never the populated documents (the types of the functions say `ObjectId` as well). They are in the populated result as always.
+- A dotted path populates inside a populated document: `Post.find().populate("author.org")` gives `author` as a document with its `org` a document too, and it works the same in `findOne` and `findById` and down several levels (`"post.author.org"`). The path before the dot is populated as well, and an array on the way is walked element by element. It costs one more `find` for each level. The paths are checked against each model up front, in the types and at runtime. `select` goes with a top-level path: a `select` of the author that leaves `org` out leaves it unpopulated.
 - `select()` works in either order. Populated paths that the projection keeps are populated, and a path it leaves out stays out, so nothing is looked up for it.
 - The same referenced document is one object in every result that points at it, so don't change it in place. Pass an id, not a populated document, back to `create` or `replaceOne`: a document is refused like any wrong type.
 - Call `.ref()` first: `t.objectId().ref(User).optional()`. The model has to be defined before the schema that refers to it.
@@ -584,7 +595,7 @@ It is the same code on both: `node:net`, `node:tls` and `node:crypto` (for SCRAM
 
 This is `0.4.0`. What it does not do yet:
 
-- No nested populate, plugins or change streams. `$lookup` in `aggregate` is the way to join.
+- No plugins or change streams. `$lookup` in `aggregate` is the way to join.
 - `$mul` is checked for the field's type, but `.min()` and `.max()` of the field are not enforced on its result (they are for `$inc`, see Updates).
 - `Infer` gives `number` for both int and float fields, so a fractional `$inc` on an int field is a runtime `ValidationError` and not a type error.
 - Stages of an aggregate after the first reshaping one are not typed, and a `$[name]` path is only typed for the names in `arrayFilters`.

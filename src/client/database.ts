@@ -31,7 +31,7 @@ export class Database {
 		await this.run({ cmd: "compact" });
 	}
 
-	run(request: Record<string, unknown>): Promise<Reply> {
-		return this.client.command({ ...request, db: this.name });
+	run(request: Record<string, unknown>, timeout?: number): Promise<Reply> {
+		return this.client.command({ ...request, db: this.name }, { timeout });
 	}
 }

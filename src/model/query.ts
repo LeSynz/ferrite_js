@@ -1,6 +1,6 @@
 import type { Projection as ClientProjection, Sort as ClientSort } from "../client/types.js";
 import type { ObjectId } from "../client/values.js";
-import type { Shape } from "../schema/index.js";
+import type { Link, Shape } from "../schema/index.js";
 import type { Projected, Projection, Seen } from "./projection.js";
 import type { Sort } from "./sort.js";
 
@@ -21,17 +21,38 @@ export interface PopulatePath {
 
 export type Refs<S extends Shape> = { [K in keyof S as unknown extends S[K]["~ref"] ? never : K]: S[K]["~ref"] };
 
-// a missing doc is null, and array elements keep their place
-type Swap<V, D> = V extends readonly unknown[] ? (D | null)[] : V extends ObjectId ? D | null : V;
+// the doc of a reference, and the references of that doc. A plain doc, as the F of Populated can be, has none
+type DocOf<L> = L extends Link<infer D, any> ? D : L;
+type RefsOf<L> = L extends Link<any, infer Rf> ? Rf : {};
+
+// a missing doc is null, and array elements keep their place. What is a doc already is replaced too
+type Swap<V, D> = V extends null | undefined ? V : V extends readonly unknown[] ? (D | null)[] : D | null;
 
 export type Populated<R, K extends string, F> = [K] extends [never]
 	? R
-	: { [P in keyof R]: P extends K ? (P extends keyof F ? Swap<R[P], F[P]> : R[P]) : R[P] };
+	: { [P in keyof R]: P extends K ? (P extends keyof F ? Swap<R[P], DocOf<F[P]>> : R[P]) : R[P] };
+
+// the dotted paths of references, a few levels down: "author", "author.org"
+export type RefPaths<F, N extends unknown[] = []> = N["length"] extends 4
+	? never
+	: { [K in keyof F & string]: K | `${K}.${RefPaths<RefsOf<F[K]>, [...N, 0]>}` }[keyof F & string];
+
+type Root<P extends string> = P extends `${infer Head}.${string}` ? Head : P;
+type Below<P extends string, Q extends string> = P extends `${Q}.${infer Rest}` ? Rest : never;
+
+// F with the paths P populated, down to the docs inside the docs
+type Mark<F, P extends string> = {
+	[Q in keyof F]: Q extends string ? ([Extract<P, Q | `${Q}.${string}`>] extends [never] ? F[Q] : Dive<F[Q], Below<P, Q>>) : F[Q];
+};
+type Dive<L, Sub extends string> = [Sub] extends [never] ? L : Link<Populated<DocOf<L>, Root<Sub>, Mark<RefsOf<L>, Sub>>, Mark<RefsOf<L>, Sub>>;
+
+// R with the paths P populated, F being the references of its doc
+export type PopulatedBy<R, F, P extends string> = Populated<R, Root<P>, Mark<F, P>>;
 
 type Narrow<D, Sel> = Sel extends readonly (infer Key)[] ? Pick<D, Extract<Key | "_id", keyof D>> : Projected<D, Sel>;
 
 // F with the doc of the path P cut down to what was selected
-type Selected<F, P extends keyof F, Sel> = { [Q in keyof F]: Q extends P ? Narrow<F[Q], Sel> : F[Q] };
+type Selected<F, P extends keyof F, Sel> = { [Q in keyof F]: Q extends P ? Link<Narrow<DocOf<F[Q]>, Sel>, RefsOf<F[Q]>> : F[Q] };
 
 export interface QuerySource {
 	find(state: QueryState): Promise<unknown[]>;
@@ -64,8 +85,9 @@ export class ModelQuery<D, R = D, F = {}, K extends string = never, H extends Pr
 	}
 
 	// a path that select() left out is not looked up. `select` cuts down the fields of the referenced model
-	populate<P extends keyof F & string>(...paths: P[]): ModelQuery<D, Populated<R, P, F>, F, K | P, H>;
-	populate<P extends keyof F & string, const Sel extends readonly (keyof F[P] & string)[] | Projection<F[P]>>(
+	// "author.org" populates author and then the org inside it
+	populate<P extends RefPaths<F>>(...paths: P[]): ModelQuery<D, PopulatedBy<R, F, P>, Mark<F, P>, K | Root<P>, H>;
+	populate<P extends keyof F & string, const Sel extends readonly (keyof DocOf<F[P]> & string)[] | Projection<DocOf<F[P]>>>(
 		path: P,
 		options: { select: Sel },
 	): ModelQuery<D, Populated<R, P, Selected<F, P, Sel>>, Selected<F, P, Sel>, K | P, H>;
