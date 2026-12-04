@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Nested populate: a dotted path populates inside a populated document, so `Post.find().populate("author.org")` gives `author` as a document whose `org` is a document too. It works in `find`, `findOne` and `findById`, down several levels, and walks an array on the way element by element. Each level costs one more `find`.
+- `findOneAndUpdate` and `findOneAndDelete` take `{ populate: ["author"] }` for the document they give back. The paths are checked before the write is sent, and the lookups run after it and after the `after` hooks, so one that fails does not undo the write.
+- Timeouts per call, model or collection: `withTimeout(ms)` returns the same model (or collection) with its own limit for every request, `{ timeout }` in the options of `model()` sets the default of a model, and `client.command(request, { timeout })` sets it for a raw request. 0 means no limit. The lookups of `populate()` keep the limit of the models they go through.
+
 ## 0.4.0
 
 - `.hidden()` on a top-level field (`passwordHash: t.string().hidden()`) leaves it out of every read of the model (`find`, `findOne`, `findById`, `findOneAnd*`, the result of `create`, populated documents) and out of the read type. The request carries `{ field: 0 }`, so the server does not send it. `select()` or the `projection` of `findOneAndUpdate` gives it back when it keeps the field. Writes, filters, sorts and hooks still see it, `Infer` of a `schema()` and `Input` keep it, and computed functions never get it. `Field` has a sixth type parameter (`Hid`, default `boolean`, so a `Field<unknown, unknown, boolean, boolean, unknown>` constraint still takes a hidden field) and `AnyField` takes any. `aggregate`, `distinct`, `model.collection` and the untyped client are not filtered.

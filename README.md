@@ -2,7 +2,7 @@
 
 A TypeScript client and typed models for [ferrite_db](https://github.com/LeSynz/ferrite_db), a MongoDB-style document database server written in Rust. It runs on Node 20+ and on Bun, has no runtime dependencies, and the types of your documents, filters, updates and projections come from the schema you write, with no second interface to keep in step.
 
-It speaks ferrite's JSON-lines protocol over `node:net` and `node:tls`, with SCRAM-SHA-256 and token login, a small connection pool, and pipelining. The package is `0.4.0`, so expect rough edges (see [Limits](#limits)).
+It speaks ferrite's JSON-lines protocol over `node:net` and `node:tls`, with SCRAM-SHA-256 and token login, a small connection pool, and pipelining. The package is `0.5.0`, so expect rough edges (see [Limits](#limits)).
 
 ## Install
 
@@ -593,7 +593,7 @@ It is the same code on both: `node:net`, `node:tls` and `node:crypto` (for SCRAM
 
 ## Limits
 
-This is `0.4.0`. What it does not do yet:
+This is `0.5.0`. What it does not do yet:
 
 - No plugins or change streams. `$lookup` in `aggregate` is the way to join.
 - `$mul` is checked for the field's type, but `.min()` and `.max()` of the field are not enforced on its result (they are for `$inc`, see Updates).
